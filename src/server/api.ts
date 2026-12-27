@@ -39,7 +39,10 @@ export function apiRoutes(app: App) {
     router.on([method].flat(), path, async (c) => {
       // Read first, so permissions are looked up right before they are used and not while the client is still sending.
       if (/^application\/json\b/i.test(c.req.header('content-type') ?? '')) await c.req.text();
-      const result = await handler(c, await authorize(c, app, scope));
+      const principal = await authorize(c, app, scope);
+      // Keeps one account from using up the database's daily writes.
+      if (c.req.method !== 'GET') app.limiter.check(`write:${principal.user.id}`, principal.user.is_admin ? 3000 : 300, 60 * MINUTE);
+      const result = await handler(c, principal);
       return result instanceof Response ? result : result === undefined ? c.body(null, 204) : c.json(result);
     });
   /** Like `on`, for actions that only make sense in a browser session. */

@@ -184,7 +184,7 @@ export async function signUp(app: App, meta: Meta, input: unknown) {
 // Signing in on this device by approving it on another one
 
 const DEVICE_LOGIN_TTL = 10 * MINUTE;
-const MAX_DEVICE_LOGINS = 100;
+const MAX_DEVICE_LOGINS = 1000;
 
 interface DeviceLoginRow {
   id: string;

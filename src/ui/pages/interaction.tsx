@@ -43,6 +43,7 @@ function ScopeList({ scopes, chosen, onChange }: { scopes: string[]; chosen: Set
 }
 
 export function InteractionPage({ id }: { id: string }) {
+  const { hasPasskey } = useAppState();
   const [interaction, setInteraction] = useState<Interaction>();
   const [loadError, setLoadError] = useState<Error>();
   const [error, setError] = useState('');
@@ -90,7 +91,9 @@ export function InteractionPage({ id }: { id: string }) {
         <Badge title="Confirm it’s you" pins={pins}>
           <p>{client.name} needs you to use your passkey again.</p>
           {failure}
-          <Action class="primary wide" onError={setError} run={async () => { await reauthenticate(); await reload(); }}>Use passkey</Action>
+          {hasPasskey
+            ? <Action class="primary wide" onError={setError} run={async () => { await reauthenticate(); await reload(); }}>Use passkey</Action>
+            : <p>You don’t have a passkey yet. <Link href={`/add-passkey?next=${encodeURIComponent(`/interaction/${interaction.id}`)}`}>Add one to continue</Link></p>}
           <div class="alternatives">{otherAccount}<Action class="link" onError={setError} run={deny}>Cancel</Action></div>
         </Badge>
       );

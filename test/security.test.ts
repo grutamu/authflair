@@ -1,6 +1,7 @@
 /** Regression tests for the problems an independent review found before the first deployment. */
 import { runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
+import bcrypt from 'bcryptjs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { sniffImage } from '../src/server/services/images.ts';
 import {
@@ -43,6 +44,7 @@ describe('identity', () => {
     const signUp = (username: string, email: string) => status(new Browser(), '/api/signup', { json: { username, email, token: link } });
     expect(await signUp('Root', 'a@example.com')).toBe(409);
     expect(await signUp('bob', 'b@example.com')).toBe(409);
+    expect(await signUp('boss@family.example', 'd@example.com')).toBe(400);
     expect(await signUp('carol', 'c@example.com')).toBe(409);
     expect(await signUp('dave', 'carol@example.com')).toBe(409);
     expect(await signUp('dave', 'dave@example.com')).toBe(200);
@@ -98,7 +100,11 @@ describe('a stolen admin cookie without the passkey', () => {
       (await (await exports.default.fetch(new Request(`${ORIGIN}/api/oidc/device/authorize`, { method: 'POST', body: new URLSearchParams({ client_id: client.id, scope }) }))).json()) as { device_code: string; user_code: string };
     const { user_code } = await device('openid');
     await staleCookie();
-    await expect(authorize(admin.browser, client.id, pkce)).rejects.toThrow('sudo_required');
+    await expect(authorize(admin.browser, client.id, pkce)).rejects.toThrow('Unexpected step reauthenticate');
+    const trusted = await sql(`UPDATE clients SET skip_consent = 1 RETURNING id`);
+    expect(trusted).toHaveLength(1);
+    const location = locationOf(await admin.browser.fetch(authorizeUrl(client.id, pkce)));
+    expect(location.pathname).toMatch(/^\/interaction\//);
     expect(await status(admin.browser, '/api/oidc/device/verify', { json: { code: user_code, approve: true } })).toBe(403);
   });
 });
@@ -133,6 +139,39 @@ describe('sessions and grants', () => {
     expect(next.status).toBe(200);
     expect((await refreshWith(stolen.refresh_token, client)).body.error).toBe('invalid_grant');
     expect((await refreshWith(next.body.refresh_token, client)).body.error).toBe('invalid_grant');
+  });
+
+  it('a thief who refreshes twice before the app does is still noticed', async () => {
+    const client = await addClient(admin.browser);
+    const first = (await exchange((await authorize(admin.browser, client.id)).get('code')!, client)).body;
+    const stolen = (await refreshWith(first.refresh_token, client)).body;
+    const next = (await refreshWith(stolen.refresh_token, client)).body;
+    expect((await refreshWith(first.refresh_token, client)).body.error).toBe('invalid_grant');
+    expect((await refreshWith(next.refresh_token, client)).body.error).toBe('invalid_grant');
+  });
+
+  it('signing a user out everywhere cancels device codes they approved', async () => {
+    const bob = await addUser(admin.browser, 'bob');
+    const client = await addClient(admin.browser);
+    const response = await exports.default.fetch(new Request(`${ORIGIN}/api/oidc/device/authorize`, { method: 'POST', body: new URLSearchParams({ client_id: client.id, client_secret: client.secret, scope: 'openid offline_access' }) }));
+    const { device_code, user_code } = (await response.json()) as { device_code: string; user_code: string };
+    await bob.browser.post('/api/oidc/device/verify', { code: user_code, approve: true });
+    await admin.browser.json(`/api/admin/users/${bob.user.id}/sessions`, { method: 'DELETE' });
+    expect((await token({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code }, client)).body.error).toBe('invalid_grant');
+  });
+
+  it('strangers’ guesses don’t lock out an app with an imported bcrypt secret', async () => {
+    const client = await addClient(admin.browser);
+    const hashed = bcrypt.hashSync(client.secret, 4);
+    await sql(`UPDATE client_secrets SET algorithm = 'bcrypt', hash = '${hashed}'`);
+    const guess = (ip: string, secret: string) =>
+      exports.default.fetch(new Request(`${ORIGIN}/api/oidc/introspect`, { method: 'POST', headers: { 'cf-connecting-ip': ip }, body: new URLSearchParams({ client_id: client.id, client_secret: secret, token: 'x' }) })).then((r) => r.status);
+    for (let net = 0; net < 5; net++) for (let i = 0; i < 9; i++) expect(await guess(`2001:db8:${net}::${i}`, 'wrong')).toBe(401);
+    for (let i = 0; i < 2; i++) await guess(`2001:db8:0::${i}`, 'wrong');
+    expect(await guess('2001:db8:0::99', 'wrong')).toBe(429);
+    expect(await guess('198.51.100.1', client.secret)).toBe(200);
+    expect((await sql('SELECT algorithm FROM client_secrets'))[0]!.algorithm).toBe('sha256');
+    expect(await guess('2001:db8:0::99', client.secret)).toBe(200);
   });
 
   it('disconnecting an app also cancels a device code that was just approved', async () => {

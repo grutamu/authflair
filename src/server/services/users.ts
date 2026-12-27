@@ -118,6 +118,7 @@ const PRIVILEGED_NAMES = new Set(['root', 'admin', 'administrator', 'system', 's
 /** What people choose for themselves must not be a name an app could link to someone else. Admins can still assign these. */
 export function assertFreeToChoose(db: DB, input: { username: string; email?: string | null }): void {
   const retired = (name: string) => db.get('SELECT 1 FROM retired_names WHERE name = ?', name);
+  if (input.username.includes('@')) throw invalid('A username can’t look like an email address');
   if (PRIVILEGED_NAMES.has(input.username.toLowerCase()) || retired(input.username)) throw inUse('Username');
   if (input.email && retired(input.email)) throw inUse('Email');
 }
