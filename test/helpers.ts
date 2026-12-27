@@ -70,20 +70,13 @@ export class Passkey {
   /** Synced passkeys don't count and always report 0. */
   counts = true;
   userHandle = '';
-  private constructor(public id: Uint8Array, private key: CryptoKeyPair | { privateKey: CryptoKey }, private cose: Uint8Array) {}
+  private constructor(public id: Uint8Array, private key: CryptoKeyPair, public cose: Uint8Array) {}
 
   static async create(): Promise<Passkey> {
     const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
     const raw = new Uint8Array((await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer);
     const cose = concat(new Uint8Array([0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32]), raw.slice(1, 33), new Uint8Array([0x22, 0x58, 32]), raw.slice(33));
     return new Passkey(crypto.getRandomValues(new Uint8Array(16)), pair, cose);
-  }
-
-  static async fromPkcs8(id: string, privateKey: string, userHandle: string): Promise<Passkey> {
-    const key = await crypto.subtle.importKey('pkcs8', unb64url(privateKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-    const passkey = new Passkey(enc.encode(id), { privateKey: key }, new Uint8Array());
-    passkey.userHandle = b64url(userHandle);
-    return passkey;
   }
 
   private async authData(flags: number, attested = new Uint8Array(), rpId = new URL(ORIGIN).hostname) {

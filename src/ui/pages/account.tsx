@@ -194,7 +194,7 @@ function ApiKeys() {
         </DialogButton>
       </div>
       <p>For scripts and assistants that use the API or the MCP endpoint at <code>{location.origin}/mcp</code>.</p>
-      {created && <Reveal label="Your new API key" value={created} note="Copy it now. You won’t be able to see it again." />}
+      {created && <Reveal label="Your new API key" value={created} note="This is the only time it is shown, so copy it now." />}
       {!data ? <Loading error={error} /> : (
         <ul class="rows">
           {data.data.map((key) => (

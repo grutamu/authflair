@@ -1,0 +1,25 @@
+# The OpenID Foundation's conformance suite, for run.mjs. All of it uses the network of this computer, so it finds Authflair at localhost, just as
+# the browser does. Passkeys made for localhost don't work under any other name.
+name: authflair-conformance
+services:
+  database:
+    image: mongo:6.0.28
+    network_mode: host
+    command: ['--bind_ip', '127.0.0.1']
+  suite:
+    image: registry.gitlab.com/openid/conformance-suite:${SUITE_VERSION}
+    network_mode: host
+    environment:
+      BASE_URL: https://localhost.emobix.co.uk:8443
+      MONGODB_HOST: 127.0.0.1
+      SERVER_ADDRESS: 127.0.0.1
+      # No sign-in to the suite itself. It still refuses to start without a value for the other two.
+      SPRING_PROFILES_ACTIVE: dev
+      OIDC_GOOGLE_CLIENTID: none
+      OIDC_GITLAB_CLIENTID: none
+    depends_on: [database]
+  https:
+    image: registry.gitlab.com/openid/conformance-suite/nginx:${SUITE_VERSION}
+    network_mode: host
+    # Its configuration looks for the suite under this name
+    extra_hosts: ['server:127.0.0.1']

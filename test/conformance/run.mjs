@@ -1,194 +1,260 @@
-// Runs the OpenID Foundation's official conformance suite against a local Authflair, and plays the person in front of the browser.
-//   npm run build && CHROMIUM=/path/to/chromium npm run test:conformance
-// Needs Docker, and the ports 8080, 8443, 8787 and 27017. The suite's reports end up in .conformance/.
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+// Has the OpenID Foundation's conformance suite test a local Authflair, with a browser that does what the suite asks a person to do.
+//   npm run build && CHROMIUM=/path/to/chromium npm run test:conformance [-- basic config form-post logout]
+// Needs Docker and the ports 8080, 8443, 8787 and 27017. The suite's reports go to .conformance/.
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { chromium, request } from '@playwright/test';
+import { setTimeout as pause } from 'node:timers/promises';
+import { chromium } from '@playwright/test';
+import { known } from './known.mjs';
 
-const SUITE_VERSION = 'release-v5.3.6';
+const AUTHFLAIR = 'https://localhost:8787';
 const SUITE = 'https://localhost.emobix.co.uk:8443';
-const ORIGIN = 'https://localhost:8787';
-const OUTPUT_DIR = path.resolve('.conformance');
 const SETUP_TOKEN = 'local-dev-only-setup-token';
-const client = '[client_registration=static_client]';
-const plans = {
-  basic: `oidcc-basic-certification-test-plan[server_metadata=discovery]${client}`,
-  config: 'oidcc-config-certification-test-plan',
-  'form-post': `oidcc-formpost-basic-certification-test-plan[server_metadata=discovery]${client}`,
-  'rp-initiated-logout': `oidcc-rp-initiated-logout-certification-test-plan${client}[response_type=code]`,
-};
-// What a page has to show before its picture is sent as proof, by the condition that asks for it.
-const proofs = {
-  ExpectRedirectUriErrorPage: /^Sign-in failed$/,
-  ExpectSecondLoginPage: /^(Confirm it’s you|Sign in to .+)$/,
-  ExpectSuccessfulLogoutPage: /^You’re signed out$/,
-  ExpectInvalidIdTokenHintErrorPage: /^Sign out\?$/,
-  ExpectIdTokenHintRequiredErrorPage: /^Sign out\?$/,
-  ExpectPostLogoutRedirectUriNotRegisteredErrorPage: /^(Sign out\?|You’re signed out)$/,
+const REPORTS = path.resolve('.conformance');
+const PATIENCE = 60_000;
+
+const registered = { client_registration: 'static_client' };
+const PROFILES = {
+  basic: ['oidcc-basic-certification-test-plan', { ...registered, server_metadata: 'discovery' }],
+  config: ['oidcc-config-certification-test-plan'],
+  'form-post': ['oidcc-formpost-basic-certification-test-plan', { ...registered, server_metadata: 'discovery' }],
+  logout: ['oidcc-rp-initiated-logout-certification-test-plan', { ...registered, response_type: 'code' }],
 };
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const ok = async (response) => {
-  if (!response.ok()) throw new Error(`${response.url()} failed: ${response.status()} ${await response.text()}`);
-  return response;
-};
-async function compose(args, output = 'inherit') {
-  const child = spawn('docker', ['compose', '-f', 'test/conformance/docker-compose.yml', ...args], { stdio: ['ignore', output, output], env: { ...process.env, SUITE_VERSION, OUTPUT_DIR } });
-  return (await once(child, 'exit'))[0];
-}
+// What a person who agrees to everything clicks, by the title of the page. Without a button, that page is the end of the road.
+const PAGES = [
+  [/^Sign in to /, 'Sign in with a passkey'],
+  [/^Confirm it’s you$/, 'Use passkey'],
+  [/^Continue to /, /^Continue as /],
+  [/^Allow .+\?$/, 'Allow'],
+  [/^Sign out\?$/, 'Sign out'],
+  [/^You’re signed out$/, null],
+  [/^Sign-in failed$/, null],
+];
 
-async function withAuthenticator(context, credentials = []) {
-  const page = await context.newPage();
-  const cdp = await context.newCDPSession(page);
-  await cdp.send('WebAuthn.enable');
-  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true } });
-  // Every browser holds a copy of the same passkey. Later copies have to count higher than the ones before.
-  for (const credential of credentials) await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { ...credential, signCount: Math.floor((Date.now() - 1798000000000) / 50) } });
-  return { page, export: async () => (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials };
-}
+// The page that has to be in a picture the suite wants, by the name of its check. The suite itself takes any picture. The first match counts.
+const EVIDENCE = [
+  [/SecondLogin/, /^(Confirm it’s you|Sign in to .+)$/],
+  [/SuccessfulLogout/, /^You’re signed out$/],
+  [/NotRegistered/, /^(Sign out\?|You’re signed out)$/],
+  [/IdTokenHint/, /^Sign out\?$/],
+  [/RedirectUri/, /^Sign-in failed$/],
+];
 
-/** Clicks through whatever Authflair shows, like a person who agrees to everything. */
-async function followPages(page, onPage) {
-  const action = page.getByRole('button', { name: /^(Sign in with a passkey|Use passkey|Allow|Continue as .+|Sign out)$/, disabled: false }).first();
-  const callback = page.getByRole('heading', { name: 'Response received' });
-  const end = page.getByRole('heading', { name: /^(Sign-in failed|You’re signed out)$/ });
-  for (;;) {
-    await action.or(end).or(callback).first().waitFor();
-    if (await callback.isVisible()) return;
-    const heading = await page.locator('.badge h1').innerText();
-    await onPage(heading);
-    if (await end.isVisible()) return;
-    await action.click();
-    // Until the next page has replaced this one
-    await page.waitForFunction((old) => document.querySelector('.badge h1')?.textContent !== old, heading);
+async function until(what, check, patience = PATIENCE) {
+  for (const deadline = Date.now() + patience; Date.now() < deadline; await pause(250)) {
+    const found = await check().catch(() => undefined);
+    if (found) return found;
   }
+  throw new Error(`Gave up waiting for ${what}`);
 }
 
-async function visit(page, suite, moduleId, { url, method }) {
-  const log = await (await suite.get(`/api/log/${moduleId}`)).json();
-  const wanted = log.find((entry) => entry.upload);
-  if (method === 'POST') {
-    await page.evaluate((href) => {
-      const target = new URL(href);
-      const form = Object.assign(document.createElement('form'), { method: 'POST', action: target.origin + target.pathname });
-      for (const [name, value] of target.searchParams) form.append(Object.assign(document.createElement('input'), { type: 'hidden', name, value }));
-      document.body.append(form);
-      form.submit();
-    }, url);
-  } else {
-    await page.goto(url);
+const docker = (args, stdio = 'inherit') =>
+  execFileSync('docker', ['compose', '-f', 'test/conformance/suite.yml', ...args], { stdio, env: { ...process.env, SUITE_VERSION: 'release-v5.3.6' } });
+
+/** One browser with one passkey, for the whole run. */
+class Person {
+  static async meet(browser) {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'en-US' });
+    context.setDefaultTimeout(PATIENCE / 2);
+    const page = await context.newPage();
+    const devtools = await context.newCDPSession(page);
+    await devtools.send('WebAuthn.enable');
+    await devtools.send('WebAuthn.addVirtualAuthenticator', { options: { transport: 'internal', protocol: 'ctap2', isUserVerified: true, hasUserVerification: true, hasResidentKey: true } });
+    return Object.assign(new Person(), { context, page });
   }
-  let picture;
-  await followPages(page, async (heading) => {
-    if (wanted && proofs[wanted.src]?.test(heading)) picture = await page.screenshot({ type: 'jpeg', quality: 80 });
-  });
-  if (picture) await ok(await suite.post(`/api/log/${moduleId}/images/${wanted.upload}`, { headers: { 'content-type': 'text/plain' }, data: `data:image/jpeg;base64,${picture.toString('base64')}` }));
-}
 
-async function playUser(browser, suite, moduleId, credentials) {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'en-US' });
-  context.setDefaultTimeout(15_000);
-  const { page } = await withAuthenticator(context, credentials);
-  try {
-    let last = Date.now();
-    for (;;) {
-      const { status } = await (await suite.get(`/api/info/${moduleId}`)).json();
-      if (status === 'FINISHED' || status === 'INTERRUPTED') return;
-      const { browser: asked } = await (await suite.get(`/api/runner/${moduleId}`)).json();
-      const next = asked.urlsWithMethod[0];
-      if (!next) {
-        if (Date.now() - last > 60_000) throw new Error('the page it wants a picture of never came');
-        await sleep(200);
-        continue;
-      }
-      await suite.post(`/api/runner/browser/${moduleId}/visit`, { params: { url: next.url } });
-      await visit(page, suite, moduleId, next);
-      last = Date.now();
+  async becomeAdmin() {
+    const { page } = this;
+    await page.goto(AUTHFLAIR);
+    for (const [label, value] of [['Setup token', SETUP_TOKEN], ['Username', 'ada'], ['Email', 'ada@example.com'], ['First name', 'Ada'], ['Last name', 'Lovelace']]) {
+      await page.getByLabel(label).fill(value);
     }
-  } catch (error) {
-    await page.screenshot({ path: path.join(OUTPUT_DIR, `stuck-${moduleId}.png`) }).catch(() => {});
-    await suite.delete(`/api/runner/${moduleId}`);
-    throw new Error(`Module ${moduleId} got stuck at ${page.url().slice(0, 100)}: ${String(error).split('\n')[0]}`);
-  } finally {
-    await context.close();
+    await page.getByRole('button', { name: 'Create admin account' }).click();
+    await page.getByRole('button', { name: 'Add passkey' }).click();
+    await page.getByRole('heading', { name: 'Apps', exact: true }).waitFor();
+  }
+
+  async addApp(profile, name) {
+    const callbackURLs = [`${SUITE}/test/a/${profile}/callback`];
+    const logoutCallbackURLs = [`${SUITE}/test/a/${profile}/post_logout_redirect`];
+    const response = await this.context.request.post(`${AUTHFLAIR}/api/admin/clients`, { headers: { origin: AUTHFLAIR }, data: { name, callbackURLs, logoutCallbackURLs } });
+    if (!response.ok()) throw new Error(`Adding an app returned ${response.status()}: ${await response.text()}`);
+    const { id, createdSecret } = await response.json();
+    return { client_id: id, client_secret: createdSecret.secret };
+  }
+
+  async startOver() {
+    await this.page.goto('about:blank');
+    await this.context.clearCookies();
+  }
+
+  /** Opens an address of Authflair and answers each page that comes up. Returns their titles and pictures, in order. */
+  async open({ url, method }) {
+    const { page } = this;
+    if (method === 'POST') {
+      const target = new URL(url);
+      await page.setContent('<form method="post"></form>');
+      await page.locator('form').evaluate((form, { action, fields }) => {
+        form.action = action;
+        for (const [name, value] of fields) {
+          const input = form.appendChild(document.createElement('input'));
+          input.name = name;
+          input.value = value;
+        }
+        form.submit();
+      }, { action: target.origin + target.pathname, fields: [...target.searchParams] });
+    } else {
+      await page.goto(url);
+    }
+
+    const seen = [];
+    for (;;) {
+      const title = await this.nextPage(seen.at(-1)?.title);
+      if (title === undefined) {
+        // The suite's own page still has to pass on what it received.
+        await page.waitForLoadState('networkidle');
+        return seen;
+      }
+      seen.push({ title, picture: await page.screenshot({ type: 'jpeg', quality: 75 }) });
+      const [, button] = PAGES.find(([pattern]) => pattern.test(title));
+      if (button === null) return seen;
+      await page.getByRole('button', { name: button, exact: true }).click();
+    }
+  }
+
+  /** The title of the next page that needs an answer, or undefined at the suite. */
+  async nextPage(previous) {
+    const found = await until(`the page after "${previous ?? 'the start'}"`, async () => {
+      if (this.page.url().startsWith(SUITE)) return { arrived: true };
+      const title = await this.page.locator('.badge h1').innerText({ timeout: 500 });
+      return title !== previous && PAGES.some(([pattern]) => pattern.test(title)) && { title };
+    }, PATIENCE / 2);
+    return found.title;
   }
 }
 
-rmSync(OUTPUT_DIR, { recursive: true, force: true });
-mkdirSync(OUTPUT_DIR, { recursive: true });
-const state = await mkdtemp(path.join(tmpdir(), 'authflair-conformance-'));
-const server = spawn('npx', ['wrangler', 'dev', '--port', '8787', '--local-protocol', 'https', '--persist-to', state, '--var', `APP_URL:${ORIGIN}`, '--var', `SETUP_TOKEN:${SETUP_TOKEN}`, '--var', 'ENCRYPTION_KEY:local-dev-only-0123456789abcdef0123456789abcdef'], {
-  stdio: ['ignore', openSync(path.join(OUTPUT_DIR, 'authflair.log'), 'w'), 'inherit'], detached: true,
-});
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
-let exitCode = 1;
+/** The part of the suite's REST API that a run needs. */
+class Suite {
+  constructor(http) {
+    this.http = http;
+  }
+
+  async call(method, address, { query, ...options } = {}) {
+    const params = Object.fromEntries(Object.entries(query ?? {}).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)]));
+    const response = await this.http.fetch(`${SUITE}/api/${address}`, { method, params, ...options });
+    if (!response.ok()) throw new Error(`The suite answered ${response.status()} to ${method} ${address}: ${(await response.text()).slice(0, 300)}`);
+    return response;
+  }
+
+  json = async (...args) => (await this.call(...args)).json();
+
+  async test(plan, { testModule, variant }, person) {
+    const { id } = await this.json('POST', 'runner', { query: { test: testModule, plan, ...(variant ? { variant } : {}) }, headers: { 'content-type': 'application/json' } });
+    try {
+      await person.startOver();
+      for (;;) {
+        const step = await until('the suite', async () => {
+          const { status } = await this.json('GET', `info/${id}`);
+          if (status === 'FINISHED' || status === 'INTERRUPTED') return { status };
+          const [visit] = (await this.json('GET', `runner/${id}`)).browser.urlsWithMethod;
+          return visit && { visit };
+        }, 2 * PATIENCE);
+        if (step.status) break;
+        // Asked before the visit. Afterwards the suite may already want a picture of the visit after this one.
+        const wanted = (await this.json('GET', `log/${id}`)).filter((entry) => entry.upload);
+        await this.call('POST', `runner/browser/${id}/visit`, { query: { url: step.visit.url } });
+        await this.showEvidence(id, wanted, await person.open(step.visit));
+      }
+      return this.judge(testModule, (await this.json('GET', `info/${id}`)).result, await this.json('GET', `log/${id}`));
+    } catch (error) {
+      await person.page.screenshot({ path: path.join(REPORTS, `${testModule}.png`) }).catch(() => {});
+      await this.call('DELETE', `runner/${id}`).catch(() => {});
+      return [`did not finish: ${error.message.split('\n')[0]}`];
+    }
+  }
+
+  async showEvidence(id, wanted, seen) {
+    // Authflair may answer the app without showing anything. A test that needs a picture anyway never finishes, which is reported too.
+    if (!seen.length) return;
+    for (const { src, upload } of wanted) {
+      const pattern = EVIDENCE.find(([check]) => check.test(src))?.[1];
+      const page = pattern && seen.findLast(({ title }) => pattern.test(title));
+      if (!page) throw new Error(`${src} wants a picture, but there were only these pages: ${seen.map(({ title }) => title).join(', ')}`);
+      await this.call('POST', `log/${id}/images/${upload}`, { headers: { 'content-type': 'text/plain' }, data: `data:image/jpeg;base64,${page.picture.toString('base64')}` });
+    }
+  }
+
+  /** What is wrong with a finished test, compared with what is known. */
+  judge(name, result, log) {
+    const { warnings = [], skipped = false } = known[name] ?? {};
+    const having = (kind) => [...new Set(log.filter((entry) => entry.result === kind).map((entry) => entry.src))];
+    const warned = having('WARNING');
+    return [
+      ...having('FAILURE').map((check) => `failed ${check}`),
+      ...warned.filter((check) => !warnings.includes(check)).map((check) => `warned about ${check}`),
+      ...warnings.filter((check) => !warned.includes(check)).map((check) => `no longer warns about ${check}, so take it off the list`),
+      ...((result === 'SKIPPED') !== skipped ? [skipped ? 'is no longer skipped, so take it off the list' : 'was skipped'] : []),
+      ...(['PASSED', 'WARNING', 'REVIEW', 'SKIPPED'].includes(result) ? [] : [`ended as ${result}`]),
+    ];
+  }
+}
+
+const profiles = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(PROFILES);
+const unknown = profiles.filter((name) => !Object.hasOwn(PROFILES, name));
+if (unknown.length) {
+  console.error(`No such profile: ${unknown.join(', ')}. There are ${Object.keys(PROFILES).join(', ')}.`);
+  process.exit(1);
+}
+
+rmSync(REPORTS, { recursive: true, force: true });
+mkdirSync(REPORTS);
+const state = mkdtempSync(path.join(tmpdir(), 'authflair-conformance-'));
+const vars = { APP_URL: AUTHFLAIR, SETUP_TOKEN, ENCRYPTION_KEY: 'local-dev-only-0123456789abcdef0123456789abcdef' };
+const log = openSync(path.join(REPORTS, 'authflair.log'), 'w');
+const server = spawn('npx', ['wrangler', 'dev', '--port', '8787', '--local-protocol', 'https', '--persist-to', state, ...Object.entries(vars).flatMap(([name, value]) => ['--var', `${name}:${value}`])], { stdio: ['ignore', log, log], detached: true });
+let browser;
+let problems = 0;
 try {
-  const app = await request.newContext({ baseURL: ORIGIN, ignoreHTTPSErrors: true });
-  for (let i = 0; ; i++) {
-    if (await app.get('/healthz').then((r) => r.ok(), () => false)) break;
-    if (i > 100) throw new Error('wrangler dev did not start');
-    await sleep(500);
-  }
-  await compose(['down', '-v']);
-  if (await compose(['up', '-d', '--wait', 'server', 'nginx'])) throw new Error('The conformance suite did not start');
+  docker(['up', '--detach']);
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  const person = await Person.meet(browser);
+  const suite = new Suite(person.context.request);
+  await until('Authflair to start', async () => (await person.context.request.get(`${AUTHFLAIR}/healthz`)).ok());
+  await until('the suite to start', () => suite.json('GET', 'runner/available'), 4 * PATIENCE);
 
-  const setup = await browser.newContext({ ignoreHTTPSErrors: true });
-  const admin = await withAuthenticator(setup);
-  await admin.page.goto(ORIGIN);
-  await admin.page.getByLabel('Setup token').fill(SETUP_TOKEN);
-  await admin.page.getByLabel('Username').fill('ada');
-  await admin.page.getByLabel('Email').fill('ada@example.com');
-  await admin.page.getByLabel('First name').fill('Ada');
-  await admin.page.getByLabel('Last name').fill('Lovelace');
-  await admin.page.getByRole('button', { name: 'Create admin account' }).click();
-  await admin.page.getByRole('button', { name: 'Add passkey' }).click();
-  await admin.page.getByRole('heading', { name: 'Apps', exact: true }).waitFor();
-  const credentials = await admin.export();
-
-  const createClient = async (alias, name) => {
-    const base = `${SUITE}/test/a/${alias}`;
-    const created = await admin.page.evaluate(async (body) => {
-      const response = await fetch('/api/admin/clients', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-      return response.json();
-    }, { name, callbackURLs: [`${base}/callback`], logoutCallbackURLs: [`${base}/post_logout_redirect`] });
-    return { client_id: created.id, client_secret: created.createdSecret.secret };
-  };
-  for (const alias of Object.keys(plans)) {
-    const first = await createClient(alias, `Conformance ${alias}`);
-    writeFileSync(path.join(OUTPUT_DIR, `${alias}.json`), JSON.stringify({
-      alias, description: `Authflair ${alias}`, server: { discoveryUrl: `${ORIGIN}/.well-known/openid-configuration` },
-      client: first, client_secret_post: first, client2: await createClient(alias, `Conformance ${alias} 2`),
-    }));
+  await person.becomeAdmin();
+  const plans = [];
+  for (const profile of profiles) {
+    const [planName, variant] = PROFILES[profile];
+    const client = await person.addApp(profile, `Suite ${profile}`);
+    const data = {
+      alias: profile, description: `Authflair, ${profile}`, server: { discoveryUrl: `${AUTHFLAIR}/.well-known/openid-configuration` },
+      client, client_secret_post: client, client2: await person.addApp(profile, `Suite ${profile}, second app`),
+    };
+    plans.push({ profile, ...(await suite.json('POST', 'plan', { query: { planName, ...(variant ? { variant } : {}) }, data })) });
   }
 
-  let finished;
-  // One module at a time, because all of them share one address and would run into the rate limits.
-  const runner = compose(['run', '--build', '--rm', 'runner', '--no-parallel', '--verbose', '--expected-failures-file=/expected/failures.json', '--expected-skips-file=/expected/skips.json', ...process.argv.slice(2), ...Object.entries(plans).flatMap(([alias, plan]) => [plan, `${alias}.json`])])
-    .then((code) => (finished = code));
-  const suite = await request.newContext({ baseURL: SUITE, ignoreHTTPSErrors: true });
-  const modules = new Map();
-  const errors = [];
-  while (finished === undefined) {
-    const running = await suite.get('/api/runner/running').then((r) => r.json(), () => []);
-    for (const id of running) if (!modules.has(id)) modules.set(id, playUser(browser, suite, id, credentials).catch((error) => errors.push(error.message)));
-    await sleep(200);
+  for (const { profile, id, modules } of plans) {
+    // One at a time. They all come from one address, which Authflair limits.
+    for (const module of modules) {
+      const wrong = await suite.test(id, module, person);
+      problems += wrong.length;
+      console.log(`${wrong.length ? 'FAIL' : 'ok  '} ${profile}: ${module.testModule}${wrong.map((problem) => `\n       ${problem}`).join('')}`);
+    }
+    writeFileSync(path.join(REPORTS, `${profile}.zip`), await (await suite.call('GET', `plan/exporthtml/${id}`)).body());
   }
-  await Promise.all([runner, ...modules.values()]);
-  const { data } = await (await suite.get('/api/plan?length=100')).json();
-  for (const plan of data) writeFileSync(path.join(OUTPUT_DIR, `${plan.config.alias}.zip`), await (await ok(await suite.get(`/api/plan/exporthtml/${plan._id}`))).body());
-  for (const error of errors) console.error(error);
-  exitCode = errors.length ? 1 : finished;
+  console.log(problems ? `${problems} problems` : `All ${plans.reduce((sum, { modules }) => sum + modules.length, 0)} tests ended as expected`);
 } catch (error) {
+  problems++;
   console.error(error);
 } finally {
-  await browser.close();
-  await compose(['logs', '--no-color', 'server'], openSync(path.join(OUTPUT_DIR, 'suite.log'), 'w'));
-  await compose(['down', '-v']);
+  await browser?.close();
+  docker(['logs', '--no-color', 'suite'], ['ignore', openSync(path.join(REPORTS, 'suite.log'), 'w'), 'inherit']);
+  docker(['down', '--volumes']);
   process.kill(-server.pid);
-  await rm(state, { recursive: true, force: true });
+  rmSync(state, { recursive: true, force: true, maxRetries: 5 });
 }
-process.exit(exitCode);
+process.exit(problems ? 1 : 0);

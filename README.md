@@ -3,7 +3,8 @@
 Sign in to your self-hosted apps with a passkey, from a server you don't have to run.
 
 Authflair is an OpenID Connect provider for households and small groups. It runs on one Cloudflare Worker, so signing in still works when your home
-server is down. It is a native port of the parts of [Pocket ID](https://github.com/pocket-id/pocket-id) such a setup uses, and can import its data.
+server is down. The code is written from scratch for Workers. The API follows the one of [Pocket ID](https://github.com/pocket-id/pocket-id), which
+Authflair is modeled on, so you can move over from there.
 
 ![The sign-in page, the permission screen, and the account page in dark mode, on a phone](docs/images/sign-in.png)
 
@@ -122,4 +123,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems [privately](SEC
 
 ## License
 
-BSD 2-Clause. Pocket ID's notice is included in [LICENSE](LICENSE). Authflair is not affiliated with Pocket ID.
+[BSD 2-Clause](LICENSE). Authflair is not affiliated with Pocket ID.

@@ -309,7 +309,7 @@ function ClientsPage() {
         <section class="panel">
           <h2>{created.name} was added</h2>
           <Reveal label="Client ID" value={created.id} />
-          <Reveal label="Client secret" value={created.secret!} note="Copy it now. You won’t be able to see it again." />
+          <Reveal label="Client secret" value={created.secret!} note="This is the only time it is shown, so copy it now." />
           <Reveal label="Issuer" value={location.origin} />
           <p><Link href={`/admin/apps/${encodeURIComponent(created.id)}`}>Open settings</Link></p>
         </section>
@@ -383,7 +383,7 @@ function ClientPage({ id }: { id: string }) {
         {!client.isPublic && (
           <>
             <div class="heading"><h3>Secrets</h3><Action onError={setFailure} run={async () => { setSecret((await api('POST', `${base}/secrets`, {})).secret); await reload(); }}>Create secret</Action></div>
-            {secret && <Reveal label="New client secret" value={secret} note="Copy it now. You won’t be able to see it again. Older secrets keep working until you delete them." />}
+            {secret && <Reveal label="New client secret" value={secret} note="This is the only time it is shown, so copy it now. Older secrets keep working until you delete them." />}
             <ul class="rows">
               {client.credentials.secrets.map((item) => (
                 <li key={item.id}>
@@ -475,7 +475,7 @@ function InvitesPage() {
           )}
         </DialogButton>
       </div>
-      {link && <section class="panel"><Reveal label="Signup link" value={link} note="Copy it now. You won’t be able to see it again." /></section>}
+      {link && <section class="panel"><Reveal label="Signup link" value={link} note="This is the only time it is shown, so copy it now." /></section>}
       {!data ? <Loading error={error} /> : (
         <ul class="rows panel">
           {data.data.map((item) => (

@@ -1,25 +1,14 @@
 import { reset, runInDurableObject } from 'cloudflare:test';
-import { env } from 'cloudflare:workers';
+import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { convertExport } from '../scripts/lib/pocket-id-export.mjs';
 import type { App } from '../src/server/app.ts';
 import { IMAGE_UPLOAD_CONCURRENCY, importData } from '../src/server/importer.ts';
 import { base64, utf8 } from '../src/server/util.ts';
-import exported from './fixtures/pocket-id-export.json';
-import { Browser, exchange, locationOf, Passkey, SETUP_TOKEN, signIn } from './helpers.ts';
-
-const TIM = 'f4b89dc2-62fb-46bf-9f5f-c34f4eafe93e';
-const CRAIG = '1cd19686-f9a6-43f4-a41f-14a0bf5b4036';
-const EDDY = 'd9256384-98ad-49a7-bc58-99ad0b4dc23c';
-const NEXTCLOUD = '3654a746-35d4-4321-ac61-0bdcff2b4055';
-const IMMICH = '606c7782-f2b1-49e5-8ea9-26eb1b06d018';
-const TAILSCALE = '7c21a609-96b5-4011-9900-272b8d31a9d1';
-const FEDERATED = 'c48232ff-ff65-45ed-ae96-7afa8a9b443b';
-const SCIM = 'c46d2090-37a0-4f2b-8748-6aa53b0c1afa';
-const PAR = 'a1b2c3d4-e5f6-7890-abcd-ef0000000001';
-const SKIP_CONSENT = 'e1f2a3b4-c5d6-7890-abcd-ef0000000002';
-// Test credentials published in Pocket ID's repository.
-const TIM_KEY = 'MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg3rNKkGApsEA1TpGiphKh6axTq3Vh6wBghLLea/YkIp+hRANCAATBw6jkpXXr0pHrtAQetxiR5cTcILG/YGDCdKrhVhNDHIu12YrF6B7Frwl3AUqEpdrYEwj3Fo3XkGgvrBIJEUmG';
+import {
+  API_KEY, CALENDAR, JONAS, MIRA, NOTES, PHOTOS, PHOTOS_SECRET, pocketIdExport, PRIYA, RADIO, RECIPES, WEATHER, WIKI,
+} from './fixtures/pocket-id-export.ts';
+import { Browser, exchange, locationOf, ORIGIN, SETUP_TOKEN, signIn } from './helpers.ts';
 
 const post = (data: unknown, token = SETUP_TOKEN) => new Browser().fetch('/api/setup/import', { json: data, headers: { authorization: `Bearer ${token}` } });
 const sql = <T = Record<string, unknown>>(query: string) =>
@@ -46,27 +35,38 @@ function wrapAppImages(app: App, put: (key: string, value: Uint8Array) => Promis
 }
 
 describe('Pocket ID import', () => {
-  it('keeps passkeys, app secrets and consent working', async () => {
+  it('keeps passkeys, app secrets, API keys and consent working', async () => {
     await reset();
-    const { data, warnings } = await convertExport(structuredClone(exported) as never);
-    expect(warnings.join()).toContain('Federated');
+    const { database, passkey } = await pocketIdExport();
+    const { data, warnings } = await convertExport(database);
+    expect(warnings).toEqual([
+      'priya was synced from LDAP and becomes a normal account',
+      'Wiki uses features Authflair does not have: back-channel logout',
+      'Radio uses features Authflair does not have: federated credentials',
+      'Calendar uses features Authflair does not have: ES256 tokens (it will get RS256)',
+      'Notes uses features Authflair does not have: pushed authorization requests',
+      'Skipped Assistant, which registered itself through a client metadata document',
+    ]);
     expect((await post(data, 'wrong')).status).toBe(401);
     const response = await post(data);
-    const result = (await response.json()) as { users: number; passkeys: number; clients: number };
+    const result = await response.json();
     expect(response.status, JSON.stringify(result)).toBe(200);
-    expect(result).toMatchObject({ users: 3, passkeys: 2, groups: 2, clients: 7 });
+    // The expired API key stays behind.
+    expect(result).toMatchObject({ users: 3, passkeys: 1, groups: 2, clients: 7, apiKeys: 1 });
 
     const browser = new Browser();
-    const user = await signIn(browser, await Passkey.fromPkcs8('test-credential-tim', TIM_KEY, TIM));
-    expect(user).toMatchObject({ id: TIM, username: 'tim', isAdmin: true });
+    expect(await signIn(browser, passkey)).toMatchObject({ id: MIRA, username: 'mira', isAdmin: true });
+    expect(await browser.get(`/api/admin/users/${PRIYA}`)).toMatchObject({ displayName: 'Priya Raman', userGroups: [{ name: 'cooks', customClaims: [{ key: 'kitchen', value: 'yes' }] }] });
+    expect(await browser.get(`/api/admin/clients/${RECIPES}`)).toMatchObject({ isGroupRestricted: true, allowedUserGroups: [{ name: 'cooks' }] });
+    const withKey = await exports.default.fetch(new Request(`${ORIGIN}/api/users/me`, { headers: { 'x-api-key': API_KEY } }));
+    expect(await withKey.json()).toMatchObject({ id: MIRA, customClaims: [{ key: 'photo_role', value: 'editor' }] });
 
-    // Tim allowed openid, profile and email in Pocket ID, so there is no consent screen.
-    const callback = 'http://nextcloud.localhost/auth/callback';
-    const query = new URLSearchParams({ client_id: NEXTCLOUD, redirect_uri: callback, response_type: 'code', scope: 'openid profile email' });
+    // Mira allowed these scopes in Pocket ID, so there is no consent screen.
+    const callback = 'https://photos.example.org/callback';
+    const query = new URLSearchParams({ client_id: PHOTOS, redirect_uri: callback, response_type: 'code', scope: 'openid profile email' });
     const location = locationOf(await browser.fetch(`/authorize?${query}`));
     expect(location.origin + location.pathname).toBe(callback);
-    const secret = 'w2mUeZISmEvIDMEDvpY0PnxQIpj1m3zY';
-    const tokens = await exchange(location.searchParams.get('code')!, { id: NEXTCLOUD, secret }, { redirect_uri: callback });
+    const tokens = await exchange(location.searchParams.get('code')!, { id: PHOTOS, secret: PHOTOS_SECRET }, { redirect_uri: callback });
     expect(tokens.status, JSON.stringify(tokens.body)).toBe(200);
 
     expect((await post(data)).status).toBe(409);
@@ -74,20 +74,20 @@ describe('Pocket ID import', () => {
 
   it('imports user pictures and client light/dark logos in R2, serves them, and warns on unsupported formats', async () => {
     await reset();
-    const { data } = await convertExport(structuredClone(exported) as never);
+    const { data } = await convertExport((await pocketIdExport()).database);
 
     const pictures: Record<string, Uint8Array> = {
-      [TIM]: pngBytes('tim-avatar'),
-      [CRAIG]: jpegBytes('craig-avatar'),
+      [MIRA]: pngBytes('mira-avatar'),
+      [JONAS]: jpegBytes('jonas-avatar'),
       // SVG is unsupported for user profile pictures.
-      [EDDY]: svgBytes('eddy-unsupported'),
+      [PRIYA]: svgBytes('priya-unsupported'),
     };
     const logos: Record<string, { light?: Uint8Array; dark?: Uint8Array }> = {
-      [NEXTCLOUD]: { light: pngBytes('nextcloud-light'), dark: webpBytes('nextcloud-dark') },
-      [IMMICH]: { light: svgBytes('immich-light'), dark: jpegBytes('immich-dark') },
-      [TAILSCALE]: { light: jpegBytes('tailscale-light'), dark: svgBytes('tailscale-dark') },
-      [FEDERATED]: { light: webpBytes('federated-light'), dark: utf8('not a valid image') },
-      [SCIM]: { light: pngBytes('scim-light'), dark: pngBytes('scim-dark') },
+      [PHOTOS]: { light: pngBytes('photos-light'), dark: webpBytes('photos-dark') },
+      [RECIPES]: { light: svgBytes('recipes-light'), dark: jpegBytes('recipes-dark') },
+      [WIKI]: { light: jpegBytes('wiki-light'), dark: svgBytes('wiki-dark') },
+      [RADIO]: { light: webpBytes('radio-light'), dark: utf8('not a valid image') },
+      [CALENDAR]: { light: pngBytes('calendar-light'), dark: pngBytes('calendar-dark') },
     };
 
     for (const user of data.users) {
@@ -106,50 +106,50 @@ describe('Pocket ID import', () => {
 
     const imageWarnings = result.warnings.filter((w) => w.startsWith('Skipped the image '));
     expect(imageWarnings).toEqual([
-      `Skipped the image profile/${EDDY}, which is not a supported format`,
-      `Skipped the image client/${FEDERATED}/dark, which is not a supported format`,
+      `Skipped the image profile/${PRIYA}, which is not a supported format`,
+      `Skipped the image client/${RADIO}/dark, which is not a supported format`,
     ]);
 
     const userRows = await sql<{ id: string; picture_type: string | null }>('SELECT id, picture_type FROM users');
     expect(Object.fromEntries(userRows.map((r) => [r.id, r.picture_type]))).toEqual({
-      [TIM]: 'image/png',
-      [CRAIG]: 'image/jpeg',
-      [EDDY]: null,
+      [MIRA]: 'image/png',
+      [JONAS]: 'image/jpeg',
+      [PRIYA]: null,
     });
 
     const clientRows = await sql<{ id: string; logo_type: string | null; dark_logo_type: string | null }>(
       'SELECT id, logo_type, dark_logo_type FROM clients',
     );
     expect(Object.fromEntries(clientRows.map((r) => [r.id, [r.logo_type, r.dark_logo_type]]))).toEqual({
-      [NEXTCLOUD]: ['image/png', 'image/webp'],
-      [IMMICH]: ['image/svg+xml', 'image/jpeg'],
-      [TAILSCALE]: ['image/jpeg', 'image/svg+xml'],
-      [FEDERATED]: ['image/webp', null],
-      [SCIM]: ['image/png', 'image/png'],
-      [PAR]: [null, null],
-      [SKIP_CONSENT]: [null, null],
+      [PHOTOS]: ['image/png', 'image/webp'],
+      [RECIPES]: ['image/svg+xml', 'image/jpeg'],
+      [WIKI]: ['image/jpeg', 'image/svg+xml'],
+      [RADIO]: ['image/webp', null],
+      [CALENDAR]: ['image/png', 'image/png'],
+      [NOTES]: [null, null],
+      [WEATHER]: [null, null],
     });
 
     const expectedR2: [string, Uint8Array][] = [
-      [`profile/${TIM}`, pictures[TIM]!],
-      [`profile/${CRAIG}`, pictures[CRAIG]!],
-      [`client/${NEXTCLOUD}/light`, logos[NEXTCLOUD]!.light!],
-      [`client/${NEXTCLOUD}/dark`, logos[NEXTCLOUD]!.dark!],
-      [`client/${IMMICH}/light`, logos[IMMICH]!.light!],
-      [`client/${IMMICH}/dark`, logos[IMMICH]!.dark!],
-      [`client/${TAILSCALE}/light`, logos[TAILSCALE]!.light!],
-      [`client/${TAILSCALE}/dark`, logos[TAILSCALE]!.dark!],
-      [`client/${FEDERATED}/light`, logos[FEDERATED]!.light!],
-      [`client/${SCIM}/light`, logos[SCIM]!.light!],
-      [`client/${SCIM}/dark`, logos[SCIM]!.dark!],
+      [`profile/${MIRA}`, pictures[MIRA]!],
+      [`profile/${JONAS}`, pictures[JONAS]!],
+      [`client/${PHOTOS}/light`, logos[PHOTOS]!.light!],
+      [`client/${PHOTOS}/dark`, logos[PHOTOS]!.dark!],
+      [`client/${RECIPES}/light`, logos[RECIPES]!.light!],
+      [`client/${RECIPES}/dark`, logos[RECIPES]!.dark!],
+      [`client/${WIKI}/light`, logos[WIKI]!.light!],
+      [`client/${WIKI}/dark`, logos[WIKI]!.dark!],
+      [`client/${RADIO}/light`, logos[RADIO]!.light!],
+      [`client/${CALENDAR}/light`, logos[CALENDAR]!.light!],
+      [`client/${CALENDAR}/dark`, logos[CALENDAR]!.dark!],
     ];
     for (const [key, expectedBytes] of expectedR2) {
       const object = await env.IMAGES.get(key);
       expect(object, `expected R2 object ${key}`).not.toBeNull();
       expect(new Uint8Array(await object!.arrayBuffer())).toEqual(expectedBytes);
     }
-    expect(await env.IMAGES.get(`profile/${EDDY}`)).toBeNull();
-    expect(await env.IMAGES.get(`client/${FEDERATED}/dark`)).toBeNull();
+    expect(await env.IMAGES.get(`profile/${PRIYA}`)).toBeNull();
+    expect(await env.IMAGES.get(`client/${RADIO}/dark`)).toBeNull();
 
     const browser = new Browser();
     const checkServed = async (path: string, expectedType: string, expectedBytes: Uint8Array) => {
@@ -159,34 +159,34 @@ describe('Pocket ID import', () => {
       expect(new Uint8Array(await res.arrayBuffer())).toEqual(expectedBytes);
     };
 
-    await checkServed(`/api/users/${TIM}/profile-picture.png`, 'image/png', pictures[TIM]!);
-    await checkServed(`/api/users/${CRAIG}/profile-picture.png`, 'image/jpeg', pictures[CRAIG]!);
-    const eddyPic = await browser.fetch(`/api/users/${EDDY}/profile-picture.png`);
-    expect(eddyPic.status).toBe(200);
-    expect(eddyPic.headers.get('content-type')).toBe('image/svg+xml');
-    expect(await eddyPic.text()).toContain('>EC<');
+    await checkServed(`/api/users/${MIRA}/profile-picture.png`, 'image/png', pictures[MIRA]!);
+    await checkServed(`/api/users/${JONAS}/profile-picture.png`, 'image/jpeg', pictures[JONAS]!);
+    const priyaPic = await browser.fetch(`/api/users/${PRIYA}/profile-picture.png`);
+    expect(priyaPic.status).toBe(200);
+    expect(priyaPic.headers.get('content-type')).toBe('image/svg+xml');
+    expect(await priyaPic.text()).toContain('>PR<');
 
-    await checkServed(`/api/clients/${NEXTCLOUD}/logo`, 'image/png', logos[NEXTCLOUD]!.light!);
-    await checkServed(`/api/clients/${NEXTCLOUD}/logo?light=false`, 'image/webp', logos[NEXTCLOUD]!.dark!);
-    await checkServed(`/api/clients/${IMMICH}/logo`, 'image/svg+xml', logos[IMMICH]!.light!);
-    await checkServed(`/api/clients/${IMMICH}/logo?light=false`, 'image/jpeg', logos[IMMICH]!.dark!);
-    await checkServed(`/api/clients/${TAILSCALE}/logo`, 'image/jpeg', logos[TAILSCALE]!.light!);
-    await checkServed(`/api/clients/${TAILSCALE}/logo?light=false`, 'image/svg+xml', logos[TAILSCALE]!.dark!);
-    await checkServed(`/api/clients/${FEDERATED}/logo`, 'image/webp', logos[FEDERATED]!.light!);
-    await checkServed(`/api/clients/${SCIM}/logo`, 'image/png', logos[SCIM]!.light!);
-    await checkServed(`/api/clients/${SCIM}/logo?light=false`, 'image/png', logos[SCIM]!.dark!);
+    await checkServed(`/api/clients/${PHOTOS}/logo`, 'image/png', logos[PHOTOS]!.light!);
+    await checkServed(`/api/clients/${PHOTOS}/logo?light=false`, 'image/webp', logos[PHOTOS]!.dark!);
+    await checkServed(`/api/clients/${RECIPES}/logo`, 'image/svg+xml', logos[RECIPES]!.light!);
+    await checkServed(`/api/clients/${RECIPES}/logo?light=false`, 'image/jpeg', logos[RECIPES]!.dark!);
+    await checkServed(`/api/clients/${WIKI}/logo`, 'image/jpeg', logos[WIKI]!.light!);
+    await checkServed(`/api/clients/${WIKI}/logo?light=false`, 'image/svg+xml', logos[WIKI]!.dark!);
+    await checkServed(`/api/clients/${RADIO}/logo`, 'image/webp', logos[RADIO]!.light!);
+    await checkServed(`/api/clients/${CALENDAR}/logo`, 'image/png', logos[CALENDAR]!.light!);
+    await checkServed(`/api/clients/${CALENDAR}/logo?light=false`, 'image/png', logos[CALENDAR]!.dark!);
 
-    const missingDark = await browser.fetch(`/api/clients/${FEDERATED}/logo?light=false`);
+    const missingDark = await browser.fetch(`/api/clients/${RADIO}/logo?light=false`);
     expect(missingDark.status).toBe(404);
     await missingDark.arrayBuffer();
-    const missingLight = await browser.fetch(`/api/clients/${PAR}/logo`);
+    const missingLight = await browser.fetch(`/api/clients/${NOTES}/logo`);
     expect(missingLight.status).toBe(404);
     await missingLight.arrayBuffer();
   });
 
   it('uploads images concurrently up to the concurrency bound while keeping warning order deterministic', async () => {
     await reset();
-    const { data } = await convertExport(structuredClone(exported) as never);
+    const { data } = await convertExport((await pocketIdExport()).database);
 
     data.users[0]!.picture = base64(pngBytes('u0'));
     data.users[1]!.picture = base64(utf8('bad-user-pic'));
@@ -233,39 +233,39 @@ describe('Pocket ID import', () => {
     expect(stats.maxInFlight).toBe(IMAGE_UPLOAD_CONCURRENCY);
     expect(stats.putKeys).toHaveLength(11);
     expect(stats.warnings.filter((w) => w.startsWith('Skipped the image '))).toEqual([
-      `Skipped the image profile/${CRAIG}, which is not a supported format`,
-      `Skipped the image client/${FEDERATED}/light, which is not a supported format`,
+      `Skipped the image profile/${JONAS}, which is not a supported format`,
+      `Skipped the image client/${RADIO}/light, which is not a supported format`,
     ]);
   });
 
   it('keeps a picture or logo that someone changes while other images are still uploading', async () => {
     await reset();
-    const { data } = await convertExport(structuredClone(exported) as never);
-    data.users.find((user: { id: string }) => user.id === TIM)!.picture = base64(pngBytes('imported'));
-    const nextcloud = data.clients.find((client) => client.id === NEXTCLOUD)!;
-    nextcloud.logo = base64(pngBytes('imported'));
-    nextcloud.darkLogo = base64(pngBytes('slow'));
+    const { data } = await convertExport((await pocketIdExport()).database);
+    data.users.find((user: { id: string }) => user.id === MIRA)!.picture = base64(pngBytes('imported'));
+    const photos = data.clients.find((client) => client.id === PHOTOS)!;
+    photos.logo = base64(pngBytes('imported'));
+    photos.darkLogo = base64(pngBytes('slow'));
 
     await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), async (instance) => {
       const { app } = instance as unknown as { app: App };
       const wrapped = wrapAppImages(app, async (key, bytes) => {
-        if (key !== `client/${NEXTCLOUD}/dark`) return app.env.IMAGES.put(key, bytes);
+        if (key !== `client/${PHOTOS}/dark`) return app.env.IMAGES.put(key, bytes);
         // The other uploads finish first. Then the picture is replaced and the logo is deleted, as the image routes do it.
         await new Promise((resolve) => setTimeout(resolve, 100));
-        app.db.run(`UPDATE users SET picture_type = 'image/jpeg', picture_version = picture_version + 1 WHERE id = ?`, TIM);
-        app.db.run('UPDATE clients SET logo_type = NULL, logo_version = logo_version + 1 WHERE id = ?', NEXTCLOUD);
+        app.db.run(`UPDATE users SET picture_type = 'image/jpeg', picture_version = picture_version + 1 WHERE id = ?`, MIRA);
+        app.db.run('UPDATE clients SET logo_type = NULL, logo_version = logo_version + 1 WHERE id = ?', PHOTOS);
         return app.env.IMAGES.put(key, bytes);
       });
       await importData(wrapped, META, data);
     });
 
-    expect(await sql(`SELECT picture_type FROM users WHERE id = '${TIM}'`)).toEqual([{ picture_type: 'image/jpeg' }]);
-    expect(await sql(`SELECT logo_type, dark_logo_type FROM clients WHERE id = '${NEXTCLOUD}'`)).toEqual([{ logo_type: null, dark_logo_type: 'image/png' }]);
+    expect(await sql(`SELECT picture_type FROM users WHERE id = '${MIRA}'`)).toEqual([{ picture_type: 'image/jpeg' }]);
+    expect(await sql(`SELECT logo_type, dark_logo_type FROM clients WHERE id = '${PHOTOS}'`)).toEqual([{ logo_type: null, dark_logo_type: 'image/png' }]);
   });
 
   it('does not set DB image types for failed or unstarted R2 uploads', async () => {
     await reset();
-    const { data } = await convertExport(structuredClone(exported) as never);
+    const { data } = await convertExport((await pocketIdExport()).database);
 
     for (const user of data.users) user.picture = base64(pngBytes(`u-${user.id}`));
     for (let i = 0; i < 5; i++) {
@@ -273,7 +273,7 @@ describe('Pocket ID import', () => {
       data.clients[i]!.darkLogo = base64(pngBytes(`c${i}-dark`));
     }
 
-    const failedKey = `profile/${EDDY}`;
+    const failedKey = `profile/${PRIYA}`;
     const outcome = await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), async (instance) => {
       const { app } = instance as unknown as { app: App };
       const realPut = app.env.IMAGES.put.bind(app.env.IMAGES);
