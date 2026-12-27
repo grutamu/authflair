@@ -38,7 +38,9 @@ Plan for a few minutes without sign-ins. Apps where you're already signed in kee
 3. If your home DNS server (AdGuard, Pi-hole, a router) sends the hostname to a local address, remove that entry too, or devices at home keep reaching
    Pocket ID. From then on, signing in at home needs a working internet connection.
 4. Write down the hostname's public DNS record, then delete it. Deploying fails while another record is in the way.
-5. Deploy with the live hostname, under a name you haven't used yet, so it starts empty: `npm run deploy -- auth.example.com`
+5. Deploy with the live hostname, under a name you haven't used yet, so it starts empty: `npm run deploy -- auth.example.com`.
+   If the hostname already goes through Cloudflare's proxy, you can skip step 4 and add `--route "/*"` instead. The DNS record then stays, and deleting
+   the route undoes the switch.
 6. Import the export: `SETUP_TOKEN=... npm run import -- export.zip https://auth.example.com`
 7. Sign in with your existing passkey, then check each app.
 8. Delete the `SETUP_TOKEN` secret and the export.

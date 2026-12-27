@@ -1,0 +1,33 @@
+# Security
+
+## Report a vulnerability
+
+Please report it privately through **Security → Report a vulnerability** on GitHub, not in a public issue. Say what an attacker needs, what they get, and
+how to reproduce it. This is a spare-time project, so expect an answer within a week, not within hours.
+
+Only test against an instance you run yourself.
+
+## What has been checked, and what hasn't
+
+- An AI model wrote this code, and other AI models reviewed it. **No security professional has audited it.**
+- Every problem those reviews confirmed has a regression test in `test/security.test.ts`.
+- It is checked against every advisory published for Pocket ID, see `security/pocket-id-advisories.json`.
+- It passes the OpenID Foundation's conformance suite for the basic, form post, config and RP-initiated logout profiles, run locally with
+  `npm run test:conformance`. It is not officially certified.
+
+## What it protects against
+
+| Someone with | Can | Can't |
+|---|---|---|
+| Nothing | See the sign-in page and the public keys | Store data on the server, apart from short-lived, capped device codes |
+| A normal account | Sign in to apps they have access to, edit their name and picture | Change their username or email, or see other accounts |
+| A stolen session cookie | Sign in to apps that user already allowed until the session ends (an hour by default) | Add passkeys, create API keys, get offline access or change anything as an admin, all of which need a passkey used in the last 15 minutes |
+| An API key | Use the permissions it was given | Create other keys, or act on admins without the extra permission |
+| An admin's session, outside `ADMIN_NETWORKS` | Sign in to apps as that admin | Administer anything |
+
+## Known limits
+
+- Whoever controls the Cloudflare account, or can push to the branch that deploys, controls the server.
+- Someone with a signup link can pick a username that exists in one of your apps but not here. Only give signup links to people you trust.
+- Many networks together can temporarily use up the slots for "approve on another device" and device codes. Signing in with a passkey still works.
+- All requests go through one Durable Object. It is made for households and small groups, not for thousands of users.

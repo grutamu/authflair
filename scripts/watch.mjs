@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const REPO = 'grutamu/authflair';
+const REPO = gh('repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner');
 const DAY = 86400_000;
 const findings = [];
 const check = async (name, run) => {

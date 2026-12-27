@@ -1,0 +1,13 @@
+name: Something doesn't work
+description: Not for security problems. Report those privately, see SECURITY.md.
+body:
+  - type: textarea
+    attributes: { label: What happened, description: Include what you expected, and the app you were signing in to if there was one. Leave out secrets and tokens. }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: How to make it happen again }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Version, description: "The version in https://your-host/.well-known/authflair-health" }
+  - type: input
+    attributes: { label: Browser and device }
