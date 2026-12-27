@@ -66,6 +66,16 @@ SETUP_TOKEN=... npm run recover -- https://auth.example.com
 
 It prints a login link that works once for 15 minutes. Delete the secret again afterwards.
 
+## Updates
+
+- **Dependencies:** Renovate merges minor, patch and security updates once CI passes. Major ones wait for a review.
+- **Deployment:** CI sends every change on `main` to the test instance, checks it, then updates the live one and rolls it back if its check fails. It needs the
+  repository variables `TEST_HOST` and `LIVE_HOST`, and the secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts: Edit) and `CLOUDFLARE_ACCOUNT_ID`.
+- **Authflair itself:** `npm run watch` lists new Pocket ID advisories that Authflair hasn't been checked against, open vulnerabilities, failed deployments and
+  stuck updates. Run it daily. Record checked advisories in `security/pocket-id-advisories.json`.
+
+`npx wrangler rollback --name authflair` returns to the previous version by hand.
+
 ## Backups
 
 Durable Objects with SQLite keep point-in-time recovery for 30 days. Authflair has no export of its own yet.

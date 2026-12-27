@@ -1,0 +1,23 @@
+{
+  "about": "Pocket ID advisories that Authflair was checked against. scripts/watch.mjs reports the ones that are missing here.",
+  "reviewed": {
+    "GHSA-252c-qmvj-75c9": "Does not apply.",
+    "GHSA-2wvm-8mvp-22qv": "Does not apply.",
+    "GHSA-4524-6p82-5896": "Does not apply.",
+    "GHSA-53gh-fffg-5f7f": "Does not apply.",
+    "GHSA-9h33-g3ww-mqff": "Does not apply.",
+    "GHSA-cqmm-wq4p-9wp5": "Does not apply.",
+    "GHSA-fg8g-5j43-phc5": "Does not apply.",
+    "GHSA-hp74-gm6m-2qm5": "Applied: a login code was accepted for apps that always ask for the passkey. Fixed.",
+    "GHSA-j5w6-26x9-fc2q": "Does not apply.",
+    "GHSA-m42g-8627-r44c": "Does not apply.",
+    "GHSA-pgqv-hh75-xx4x": "Does not apply.",
+    "GHSA-q4xm-p75h-h9p3": "Does not apply.",
+    "GHSA-qh6q-598w-w6m2": "Does not apply.",
+    "GHSA-rm8c-2cv8-jwf6": "Does not apply.",
+    "GHSA-v5wr-7gfv-cv92": "Does not apply.",
+    "GHSA-vrfp-679c-xc3x": "The device approval was never automatic here, but admin pages put IDs from the address into requests unencoded. Fixed.",
+    "GHSA-w6p7-2fxx-4f44": "Does not apply.",
+    "GHSA-x6w5-6mr5-mxrx": "Does not apply."
+  }
+}

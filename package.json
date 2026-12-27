@@ -36,7 +36,9 @@
     "test:e2e": "node test/e2e/run.mjs",
     "deploy": "node scripts/deploy.mjs",
     "import": "node scripts/import-pocket-id.mjs",
-    "recover": "node scripts/recover.mjs"
+    "recover": "node scripts/recover.mjs",
+    "watch": "node scripts/watch.mjs",
+    "smoke": "node scripts/smoke.mjs"
   },
   "engines": {
     "node": ">=22.12"
