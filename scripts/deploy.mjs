@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Builds and deploys Authflair to a hostname on one of your Cloudflare zones.
 //
-//   npm run deploy -- auth.example.com [--name authflair] [--dry-run]
+//   npm run deploy -- auth.example.com [--name authflair] [--route "/*"] [--dry-run]
+//
+// --route puts the Worker in front of a hostname that already goes through Cloudflare, and leaves its DNS record alone. Deleting the route
+// undoes it. With a narrower path, such as "/api/setup/*", only that path goes to the Worker, to import data before switching over.
 //
 // The first deployment creates the storage bucket and the secrets. A copy of the secrets is kept in .secrets/<name>.json
 // (git-ignored). Store that file somewhere safe: without ENCRYPTION_KEY the signing key can't be read.
@@ -12,14 +15,18 @@ import { parseArgs } from 'node:util';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { name: { type: 'string', default: 'authflair' }, 'dry-run': { type: 'boolean', default: false } },
+  options: { name: { type: 'string', default: 'authflair' }, 'dry-run': { type: 'boolean', default: false }, route: { type: 'string' } },
 });
 const [hostname] = positionals;
 if (!hostname || !/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(hostname) || !/^[a-z0-9-]+$/.test(values.name)) {
-  console.error('Usage: npm run deploy -- auth.example.com [--name authflair] [--dry-run]');
+  console.error('Usage: npm run deploy -- auth.example.com [--name authflair] [--route "/*"] [--dry-run]');
   process.exit(2);
 }
-const { name } = values;
+const { name, route } = values;
+if (route !== undefined && !route.startsWith('/')) {
+  console.error('--route needs a path, such as --route "/*"');
+  process.exit(2);
+}
 const dryRun = values['dry-run'];
 const bucket = `${name}-images`;
 
@@ -62,7 +69,7 @@ if (!dryRun) {
   }
 }
 
-run(['wrangler', 'deploy', ...base, '--domain', hostname, '--var', `APP_URL:https://${hostname}`, ...secretArgs, ...(dryRun ? ['--dry-run'] : [])]);
+run(['wrangler', 'deploy', ...base, ...(route ? ['--route', `${hostname}${route}`] : ['--domain', hostname]), '--var', `APP_URL:https://${hostname}`, ...secretArgs, ...(dryRun ? ['--dry-run'] : [])]);
 
 if (secretArgs.length) {
   console.log(`\nDeployed to https://${hostname}. The new certificate can take a few minutes.`);
