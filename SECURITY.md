@@ -10,7 +10,7 @@ Only test against an instance you run yourself.
 ## What has been checked, and what hasn't
 
 - An AI model wrote this code, and other AI models reviewed it. **No security professional has audited it.**
-- Every problem those reviews confirmed has a regression test in `test/security.test.ts`.
+- Every problem those reviews confirmed in the server has a regression test in `test/`.
 - It is checked against every advisory published for Pocket ID, see `security/pocket-id-advisories.json`.
 - It passes the OpenID Foundation's conformance suite for the basic, form post, config and RP-initiated logout profiles, run locally with
   `npm run test:conformance`. It is not officially certified.
@@ -22,7 +22,7 @@ Only test against an instance you run yourself.
 | Nothing | See the sign-in page and the public keys | Store data on the server, apart from short-lived, capped device codes |
 | A normal account | Sign in to apps they have access to, edit their name and picture | Change their username or email, or see other accounts |
 | A stolen session cookie | Sign in to apps that user already allowed until the session ends (an hour by default) | Allow new apps, add passkeys, create API keys, get offline access or change anything as an admin, all of which need a passkey used in the last 15 minutes. For apps set to always ask for the passkey, it has to be used for that very sign-in, or within the last minute when approving a device code. As soon as the owner proves their passkey for anything, the copy stops working |
-| An API key | Use the permissions it was given | Create other keys, or act on admins without the extra permission |
+| An API key | Use the permissions it was given | Create or remove keys, remove passkeys, or act on admins without the extra permission |
 | An admin's session, outside `ADMIN_NETWORKS` | Sign in to apps as that admin | Administer anything |
 
 ## Known limits

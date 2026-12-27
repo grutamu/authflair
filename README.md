@@ -113,8 +113,8 @@ updates the live one, and rolls that back if its check fails.
 4. Install [Renovate](https://github.com/apps/renovate) for the repository. It merges small updates once they are three days old
    and all tests pass, and security updates after one day.
 
-`npm run watch -- https://auth.example.com` lists what still needs a person, including new Pocket ID advisories that Authflair hasn't been checked against. Run it daily from a network
-that can reach the live instance. `npx wrangler rollback --name authflair` goes back one version by hand.
+`npm run watch -- https://auth.example.com` lists what still needs a person, including new Pocket ID advisories that Authflair hasn't been checked
+against. Run it daily from a network that allows administration. `npx wrangler rollback --name authflair` goes back one version by hand.
 
 ## Contribute
 
