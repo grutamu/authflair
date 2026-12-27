@@ -35,10 +35,12 @@ Plan for a few minutes without sign-ins. Apps where you're already signed in kee
 
 1. Make sure you can reach your servers without single sign-on, in case something goes wrong.
 2. Create a fresh export and stop Pocket ID, so nothing changes after the export.
-3. Write down the hostname's DNS record, then delete it. Deploying fails while another record is in the way.
-4. Deploy with the live hostname, under a name you haven't used yet, so it starts empty: `npm run deploy -- auth.example.com`
-5. Import the export: `SETUP_TOKEN=... npm run import -- export.zip https://auth.example.com`
-6. Sign in with your existing passkey, then check each app.
-7. Delete the `SETUP_TOKEN` secret and the export.
+3. If your home DNS server (AdGuard, Pi-hole, a router) sends the hostname to a local address, remove that entry too, or devices at home keep reaching
+   Pocket ID. From then on, signing in at home needs a working internet connection.
+4. Write down the hostname's public DNS record, then delete it. Deploying fails while another record is in the way.
+5. Deploy with the live hostname, under a name you haven't used yet, so it starts empty: `npm run deploy -- auth.example.com`
+6. Import the export: `SETUP_TOKEN=... npm run import -- export.zip https://auth.example.com`
+7. Sign in with your existing passkey, then check each app.
+8. Delete the `SETUP_TOKEN` secret and the export.
 
-**To go back**, restore the old DNS record and start Pocket ID again. Its data is untouched.
+**To go back**, restore the old DNS records, remove the hostname from the Worker, and start Pocket ID again. Its data is untouched.
