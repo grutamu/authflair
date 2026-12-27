@@ -89,12 +89,28 @@ function protect(app: App, principal: Principal, userId: string): void {
   users.protectAdmin(principal, user);
 }
 
-const describe = ({ name, description, effect, schema }: Tool) => ({
+const buildDescriptor = ({ name, description, effect, schema }: Tool) => ({
   name,
   description,
   inputSchema: z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' }),
   annotations: { readOnlyHint: effect === 'read', destructiveHint: effect === 'destructive', openWorldHint: false },
 });
+
+export type ToolDescriptor = ReturnType<typeof buildDescriptor>;
+
+const descriptors = new WeakMap<Tool, ToolDescriptor>();
+
+const describe = (candidate: Tool): ToolDescriptor => {
+  const existing = descriptors.get(candidate);
+  if (existing) return existing;
+  const built = buildDescriptor(candidate);
+  descriptors.set(candidate, built);
+  return built;
+};
+
+export function listTools(scopes: ReadonlySet<Scope>): ToolDescriptor[] {
+  return TOOLS.filter((candidate) => scopes.has(candidate.scope)).map(describe);
+}
 
 async function callTool(app: App, principal: Principal, params: { name?: unknown; arguments?: unknown }) {
   const text = (value: string, isError = false) => ({ content: [{ type: 'text', text: value }], ...(isError ? { isError } : {}) });
@@ -136,7 +152,7 @@ export async function handleMcp(c: Ctx, app: App): Promise<Response> {
     case 'ping':
       return reply({});
     case 'tools/list':
-      return reply({ tools: TOOLS.filter((candidate) => principal.scopes.has(candidate.scope)).map(describe) });
+      return reply({ tools: listTools(principal.scopes) });
     case 'tools/call':
       return reply(await callTool(app, principal, message.params ?? {}));
     default:

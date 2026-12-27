@@ -1,4 +1,3 @@
-import bcrypt from 'bcryptjs';
 import type { App } from '../app.ts';
 import { getClientRow, secretRows, type ClientRow } from '../services/clients.ts';
 import { fromBase64, fromUtf8, hash, OAuthError, rateLimitKey, safeEqual } from '../util.ts';
@@ -60,6 +59,7 @@ async function secretMatches(app: App, client: ClientRow, secret: string, ip: st
   for (const row of active.filter((row) => row.algorithm === 'bcrypt')) {
     // Comparing is expensive, so each network gets few guesses. There is no limit per app, which strangers could use to lock it out.
     app.limiter.check(`bcrypt:${rateLimitKey(ip)}`, 10, 60_000);
+    const { default: bcrypt } = await import('bcryptjs');
     if (await bcrypt.compare(secret, row.hash)) {
       // Only secrets imported from Pocket ID use bcrypt. Now that the value is known, it never has to be slow again.
       app.db.run(`UPDATE client_secrets SET algorithm = 'sha256', hash = ? WHERE id = ?`, digest, row.id);
