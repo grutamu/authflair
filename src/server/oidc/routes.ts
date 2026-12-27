@@ -92,7 +92,7 @@ export function oidcRoutes(app: App) {
     limit(c, 'authorize', 120);
     const outcome = await handleAuthorize(app, new URL(c.req.url).searchParams, await browserOf(c, app), c.var.meta);
     if (outcome.type === 'respond') return respondToApp(c, outcome);
-    if (outcome.type === 'error') return c.redirect(`/error?${new URLSearchParams({ code: outcome.code, message: outcome.message })}`, 302);
+    if (outcome.type === 'error') return c.redirect(`/error?code=${outcome.code}`, 302);
     if (outcome.secret) setCookie(c, app, BROWSER_COOKIE, outcome.secret, 180 * 86400);
     c.header('cache-control', 'no-store');
     return c.redirect(`/interaction/${outcome.interactionId}`, 302);
