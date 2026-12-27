@@ -9,6 +9,8 @@
 // --update only replaces the code of an instance that is already set up. It leaves routes, domains and secrets alone, so automation can use a
 // token that may do nothing but edit Workers.
 //
+// Set the environment variable ADMIN_NETWORKS to addresses or ranges, such as 203.0.113.7,2001:db8::/56, to allow administration only from there.
+//
 // The first deployment creates the storage bucket and the secrets. A copy of the secrets is kept in .secrets/<name>.json
 // (git-ignored). Store that file somewhere safe: without ENCRYPTION_KEY the signing key can't be read.
 import { spawnSync } from 'node:child_process';
@@ -75,7 +77,7 @@ if (!dryRun && !update) {
   }
 }
 
-run(['wrangler', 'deploy', ...base, ...(update ? [] : route ? ['--route', `${hostname}${route}`] : ['--domain', hostname]), '--var', `APP_URL:https://${hostname}`, '--var', `VERSION_ID:${version}`, ...(name.endsWith('-test') ? ['--var', `NOTICE:${notice}`] : []), ...secretArgs, ...(dryRun ? ['--dry-run'] : [])]);
+run(['wrangler', 'deploy', ...base, ...(update ? [] : route ? ['--route', `${hostname}${route}`] : ['--domain', hostname]), '--var', `APP_URL:https://${hostname}`, '--var', `VERSION_ID:${version}`, ...(process.env.ADMIN_NETWORKS ? ['--var', `ADMIN_NETWORKS:${process.env.ADMIN_NETWORKS}`] : []), ...(name.endsWith('-test') ? ['--var', `NOTICE:${notice}`] : []), ...secretArgs, ...(dryRun ? ['--dry-run'] : [])]);
 
 if (secretArgs.length) {
   console.log(`\nDeployed to https://${hostname}. The new certificate can take a few minutes.`);

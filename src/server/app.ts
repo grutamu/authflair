@@ -1,6 +1,7 @@
 import { DB } from './db.ts';
 import type { Env } from './env.ts';
 import { SigningKeys } from './keys.ts';
+import { inNetworks, parseNetworks, type Network } from './network.ts';
 import { Sealer } from './seal.ts';
 import type { Meta } from './util.ts';
 import { ApiError, RateLimiter } from './util.ts';
@@ -17,6 +18,7 @@ export class App {
   readonly issuer: string;
   readonly rpId: string;
   readonly secure: boolean;
+  private readonly adminNetworks: Network[] | undefined;
 
   constructor(
     readonly env: Env,
@@ -25,6 +27,7 @@ export class App {
     const url = new URL(env.APP_URL);
     if (url.origin !== env.APP_URL) throw new Error('APP_URL must be an origin without a path or trailing slash');
     if (!env.ENCRYPTION_KEY || env.ENCRYPTION_KEY.length < 32) throw new Error('ENCRYPTION_KEY must be at least 32 characters');
+    this.adminNetworks = env.ADMIN_NETWORKS ? parseNetworks(env.ADMIN_NETWORKS) : undefined;
     this.issuer = url.origin;
     this.rpId = url.hostname;
     this.secure = url.protocol === 'https:';
@@ -32,6 +35,11 @@ export class App {
     this.db.migrate();
     this.keys = new SigningKeys(this.db, env.ENCRYPTION_KEY);
     this.sealer = new Sealer(env.ENCRYPTION_KEY);
+  }
+
+  /** Whether admin permissions work from where a request comes from. */
+  allowsAdminFrom(meta: Meta): boolean {
+    return this.adminNetworks === undefined || inNetworks(this.adminNetworks, meta.ip);
   }
 
   cookieName(name: string): string {
@@ -45,11 +53,14 @@ export interface Principal {
   user: UserRow;
   scopes: ReadonlySet<Scope>;
   session?: SessionRow;
+  /** An admin whose admin permissions are off because of where they are. */
+  adminElsewhere?: boolean;
   meta: Meta;
 }
 
 export function requireScope(principal: Principal, scope: Scope): void {
   if (!principal.scopes.has(scope)) {
+    if (principal.adminElsewhere) throw new ApiError(403, 'admin_network_required', 'Administration only works from the networks this server allows it from');
     throw new ApiError(403, 'forbidden', `This action needs the ${scope} permission`);
   }
 }

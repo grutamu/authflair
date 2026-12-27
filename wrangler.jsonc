@@ -19,6 +19,8 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AuthDO"] }],
   "r2_buckets": [{ "binding": "IMAGES", "bucket_name": "authflair-images" }],
+  // Per network. Pages, scripts and pictures of the interface itself don't count.
+  "ratelimits": [{ "name": "REQUESTS", "namespace_id": "7101", "simple": { "limit": 600, "period": 60 } }],
   "observability": { "enabled": true },
   "vars": {
     // The public origin. It is the OIDC issuer, and its hostname is the passkey domain.

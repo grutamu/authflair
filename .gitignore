@@ -11,3 +11,4 @@ wrangler.production.jsonc
 playwright-report/
 test-results/
 .secrets/
+.conformance/

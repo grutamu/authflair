@@ -73,6 +73,7 @@ export function apiRoutes(app: App) {
       user: principal ? users.userDto(db, principal.user) : null,
       hasPasskey: principal ? passkeys.listPasskeys(db, principal.user.id).length > 0 : false,
       setUp: access.isSetUp(db),
+      canAdminister: principal ? principal.scopes.has('users:read') : false,
       notice: app.env.NOTICE ?? '',
       config: Object.fromEntries(listConfig(db, false).map(({ key, value }) => [key, value])),
     });
@@ -154,7 +155,7 @@ export function apiRoutes(app: App) {
   });
   router.post('/api/setup/import', async (c) => {
     limit(c, 'setup', 10);
-    await access.assertSetupToken(app, bearer(c));
+    await access.assertSetupToken(app, bearer(c), c.var.meta);
     return c.json(await importData(app, c.var.meta, await readJson(c, 50 * 1024 * 1024)));
   });
   router.post('/api/signup', async (c) => {

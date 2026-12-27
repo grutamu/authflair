@@ -118,6 +118,15 @@ describe('authorization code flow', () => {
 });
 
 describe('rejected authorization requests', () => {
+  it('refuses request objects the way the app asked to be answered, and ignores the rest of them', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true });
+    const object = `e30.${b64url(JSON.stringify({ response_mode: 'fragment', state: 'inner', redirect_uri: 'https://evil.example/', scope: 'openid' }))}.`;
+    const url = authorizeUrl(client.id, { request: object }).replace('&state=st', '');
+    const location = locationOf(await admin.browser.fetch(url));
+    expect(location.origin + location.pathname).toBe(CALLBACK);
+    expect(Object.fromEntries(new URLSearchParams(location.hash.slice(1)))).toMatchObject({ error: 'request_not_supported', state: 'inner' });
+  });
+
   it('never redirects to a callback URL that is not registered', async () => {
     const client = await addClient(admin.browser);
     for (const params of [{ redirect_uri: 'https://evil.example/cb' }, { redirect_uri: '' }, { client_id: 'nope' }] as Record<string, string>[]) {

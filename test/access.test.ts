@@ -1,6 +1,7 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { inNetworks, parseNetworks } from '../src/server/network.ts';
 import { addClient, addUser, Browser, ORIGIN, Passkey, reauthenticate, registerPasskey, SETUP_TOKEN, setUp, signIn, type Person } from './helpers.ts';
 
 let admin: Person;
@@ -238,6 +239,52 @@ describe('Pocket ID API compatibility', () => {
     expect(await status(bob.browser, `/api/admin/users/${bob.user.id}/webauthn-credentials/${passkey.id}`, { method: 'DELETE' })).toBe(403);
     expect(await status(admin.browser, `/api/admin/users/${bob.user.id}/webauthn-credentials/${passkey.id}`, { method: 'DELETE' })).toBe(204);
     expect(await admin.browser.get(`/api/admin/users/${bob.user.id}/webauthn-credentials`)).toEqual([]);
+  });
+});
+
+describe('administration from certain networks', () => {
+  const limitTo = (list: string) =>
+    runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), (instance) => void ((instance as unknown as { app: { adminNetworks: unknown } }).app.adminNetworks = parseNetworks(list)));
+
+  it('takes admin permissions away everywhere else, but nothing more', async () => {
+    const { token: key } = await admin.browser.post('/api/api-keys', { name: 'key', scopes: ['users:read', 'account:read'], expiresAt: new Date(Date.now() + 1e8).toISOString() });
+    await limitTo('203.0.113.0/24');
+    expect(await status(admin.browser, '/api/admin/users')).toBe(200);
+    expect((await admin.browser.get('/api/session')).canAdminister).toBe(true);
+
+    const away = new Browser('198.51.100.20');
+    await signIn(away, admin.passkey);
+    expect(await status(away, '/api/users/me')).toBe(200);
+    expect((await away.get('/api/session')).canAdminister).toBe(false);
+    const paths = ['users', 'user-groups', 'clients', 'audit-logs', 'application-configuration', 'signup-tokens'];
+    for (const path of paths) expect(await (await away.fetch(`/api/admin/${path}`)).json(), path).toMatchObject({ status: 403, code: 'admin_network_required' });
+    expect(await status(away, '/api/users/me', { method: 'PATCH', json: { username: 'other' } })).toBe(403);
+    expect(await status(away, '/api/api-keys', { json: { name: 'mine', scopes: ['users:write'], expiresAt: new Date(Date.now() + 1e8).toISOString() } })).toBe(400);
+
+    // The same session can't take its admin permissions along, and neither can an API key.
+    away.cookies = new Map(admin.browser.cookies);
+    expect(await status(away, '/api/admin/users')).toBe(403);
+    const withKey = (ip: string, path: string) => status(new Browser(ip), path, { headers: { 'x-api-key': key } });
+    expect(await withKey('203.0.113.99', '/api/admin/users')).toBe(200);
+    expect(await withKey('198.51.100.20', '/api/admin/users')).toBe(403);
+    expect(await withKey('198.51.100.20', '/api/users/me')).toBe(200);
+    const recover = (ip: string) => status(new Browser(ip), '/api/setup/recover', { json: {}, headers: { authorization: `Bearer ${SETUP_TOKEN}` } });
+    expect(await recover('198.51.100.20')).toBe(403);
+    expect(await recover('203.0.113.7')).toBe(200);
+  });
+
+  it('understands addresses and ranges', () => {
+    const allowed = (list: string, address: string) => inNetworks(parseNetworks(list), address);
+    expect(allowed('203.0.113.7', '203.0.113.7')).toBe(true);
+    expect(allowed('203.0.113.7', '203.0.113.8')).toBe(false);
+    expect(allowed('203.0.113.7', '::ffff:203.0.113.7')).toBe(true);
+    expect(allowed('10.0.0.0/8, 2001:db8:1::/48', '2001:db8:1:ffff::1')).toBe(true);
+    expect(allowed('10.0.0.0/8, 2001:db8:1::/48', '2001:db8:2::1')).toBe(false);
+    expect(allowed('0.0.0.0/0', '2001:db8::1')).toBe(false);
+    expect(allowed('::/0', '1.2.3.4')).toBe(false);
+    expect(allowed('0.0.0.0/0,::/0', '1.2.3.4')).toBe(true);
+    for (const address of ['', 'unknown', '1.2.3', '1.2.3.4.5', '1.2.3.999', '::1::', '1:2:3:4:5:6:7:8:9', 'g::1']) expect(allowed('0.0.0.0/0,::/0', address), address).toBe(false);
+    for (const list of ['203.0.113.7/33', 'home', '1.2.3.4/', '1.2.3.4/8/8', '2001:db8::/129', '1.2.3.4/-1']) expect(() => parseNetworks(list), list).toThrow('ADMIN_NETWORKS');
   });
 });
 

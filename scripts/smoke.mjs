@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 // Checks from outside that a deployed instance works. Exits with 1 if it is broken, which means the deployment should be rolled back.
 //
-//   node scripts/smoke.mjs https://auth.example.com [version] [--restricted]
+//   node scripts/smoke.mjs https://auth.example.com [version] [--admin-limited] [--restricted]
 //
 // With a version, it also waits until exactly that one is running.
 //
+// --admin-limited also expects that administration only works from the networks in ADMIN_NETWORKS.
 // --restricted is for an instance whose sign-in page a firewall rule only opens to certain addresses. The public key has to be readable, and
 // the sign-in page must not be. If it is, the exit code is 2: the deployment is fine, but the firewall rule isn't.
 const args = process.argv.slice(2);
 const restricted = args.includes('--restricted');
+const adminLimited = args.includes('--admin-limited');
 const [base, version] = args.filter((arg) => !arg.startsWith('--'));
 if (!base) {
-  console.error('Usage: node scripts/smoke.mjs <url> [version] [--restricted]');
+  console.error('Usage: node scripts/smoke.mjs <url> [version] [--admin-limited] [--restricted]');
   process.exit(2);
 }
 
@@ -39,7 +41,10 @@ const checks = {
     },
     'passes its own health check': async () => {
       const { text } = await get('/.well-known/authflair-health');
-      expect(JSON.parse(text).healthy === true, text.slice(0, 300));
+      const health = JSON.parse(text);
+      expect(health.healthy === true, text.slice(0, 300));
+      if (version) expect(health.version === version, `still running ${health.version} instead of ${version}`);
+      if (adminLimited) expect(health.adminLimited === true, 'administration is not limited to certain networks');
     },
   }),
 };

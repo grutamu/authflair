@@ -4,7 +4,7 @@ import { audit } from '../services/audit.ts';
 import { callbackUrlsOf, clientMetaDto, getClientRow, mayUseClient, type ClientRow } from '../services/clients.ts';
 import type { SessionRow } from '../services/sessions.ts';
 import { getUserRow, userSummary, type UserRow } from '../services/users.ts';
-import { ApiError, formatCode, hash, HOUR, MINUTE, normalizeCode, notFound, notSignedIn, OAuthError, randomCode, randomToken, type Meta } from '../util.ts';
+import { ApiError, formatCode, fromBase64, fromUtf8, hash, HOUR, MINUTE, normalizeCode, notFound, notSignedIn, OAuthError, randomCode, randomToken, type Meta } from '../util.ts';
 import { OIDC_SCOPES } from '../../shared/scopes.ts';
 import { authenticateClient, readForm, uniqueParams } from './client-auth.ts';
 import { matchCallbackUrl } from './redirect.ts';
@@ -84,6 +84,11 @@ function parseRequest(app: App, search: URLSearchParams): Parsed {
   }
 
   // From here on the callback URL is known to belong to the client, so errors go back to it.
+  if (params.has('request')) {
+    // Request objects are not supported, but the refusal should still arrive the way the app asked for in it.
+    const wanted = readRequestObject(params.get('request')!);
+    for (const name of ['response_mode', 'state']) if (!get(name) && typeof wanted[name] === 'string') params.set(name, wanted[name]);
+  }
   const mode = get('response_mode');
   const responseMode = mode === 'fragment' || mode === 'form_post' ? mode : 'query';
   const state = get('state');
@@ -120,6 +125,16 @@ function parseRequest(app: App, search: URLSearchParams): Parsed {
       maxAge: maxAge === undefined ? undefined : Number(maxAge),
     },
   };
+}
+
+/** Only for telling an app where to send the refusal. Nothing in here is ever acted on. */
+function readRequestObject(jwt: string): Record<string, unknown> {
+  try {
+    const payload: unknown = JSON.parse(fromUtf8(fromBase64(jwt.split('.')[1] ?? '')));
+    return typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
 }
 
 function respond(app: App, request: Pick<AuthorizeRequest, 'redirectUri' | 'responseMode' | 'state'>, params: Record<string, string>): AuthorizeOutcome {
