@@ -1,0 +1,36 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":dependencyDashboard", ":semanticCommits", "helpers:pinGitHubActionDigests"],
+  "description": [
+    "This is a sign-in server, so updates must not wait for a person. Minor and patch updates merge on their own once CI passes, which includes a",
+    "browser walkthrough, and CI then deploys them. New releases have to be 3 days old first, because malicious ones are usually found within days.",
+    "Security fixes skip that wait. Major updates stay open for a review."
+  ],
+  "timezone": "America/Chicago",
+  "labels": ["renovate"],
+  "prHourlyLimit": 0,
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "platformAutomerge": false,
+  "rebaseWhen": "behind-base-branch",
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["renovate", "security"],
+    "minimumReleaseAge": null,
+    "schedule": ["at any time"],
+    "automerge": true
+  },
+  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on monday"], "automerge": true },
+  "packageRules": [
+    { "matchUpdateTypes": ["minor", "patch", "pin", "digest", "pinDigest"], "automerge": true },
+    {
+      "description": "Released almost daily. One update a week is enough.",
+      "matchPackageNames": ["wrangler", "@cloudflare/**"],
+      "groupName": "Cloudflare tools",
+      "schedule": ["before 6am on monday"]
+    },
+    { "matchPackageNames": ["@simplewebauthn/**"], "groupName": "SimpleWebAuthn" },
+    { "matchPackageNames": ["@fontsource-variable/**"], "groupName": "fonts" }
+  ]
+}

@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -14,9 +15,48 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: npm run check
       - run: npm test
       - run: npm run test:e2e
+
+  # Every change on main goes to the test instance first, and to the live one if that works. A broken version is rolled back by itself.
+  # Needs the variables TEST_HOST and LIVE_HOST, and the secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.LIVE_HOST != ''
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    env:
+      TEST_HOST: ${{ vars.TEST_HOST }}
+      LIVE_HOST: ${{ vars.LIVE_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Deploy to the test instance
+        run: npm run deploy -- "$TEST_HOST" --name authflair-test --update --prebuilt
+        env: &cloudflare
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Check the test instance
+        run: node scripts/smoke.mjs "https://$TEST_HOST"
+      - name: Deploy to the live instance
+        id: live
+        run: npm run deploy -- "$LIVE_HOST" --name authflair --update --prebuilt
+        env: *cloudflare
+      - name: Check the live instance
+        id: smoke
+        run: node scripts/smoke.mjs "https://$LIVE_HOST" --restricted || { code=$?; echo "code=$code" >> "$GITHUB_OUTPUT"; exit $code; }
+      - name: Roll the live instance back
+        if: failure() && steps.live.outcome == 'success' && steps.smoke.outputs.code == '1'
+        run: npx wrangler rollback --name authflair --yes --message "The health check failed for ${GITHUB_SHA::7}"
+        env: *cloudflare

@@ -6,6 +6,9 @@
 // --route puts the Worker in front of a hostname that already goes through Cloudflare, and leaves its DNS record alone. Deleting the route
 // undoes it. With a narrower path, such as "/api/setup/*", only that path goes to the Worker, to import data before switching over.
 //
+// --update only replaces the code of an instance that is already set up. It leaves routes, domains and secrets alone, so automation can use a
+// token that may do nothing but edit Workers.
+//
 // The first deployment creates the storage bucket and the secrets. A copy of the secrets is kept in .secrets/<name>.json
 // (git-ignored). Store that file somewhere safe: without ENCRYPTION_KEY the signing key can't be read.
 import { spawnSync } from 'node:child_process';
@@ -15,14 +18,14 @@ import { parseArgs } from 'node:util';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { name: { type: 'string', default: 'authflair' }, 'dry-run': { type: 'boolean', default: false }, route: { type: 'string' } },
+  options: { name: { type: 'string', default: 'authflair' }, 'dry-run': { type: 'boolean', default: false }, route: { type: 'string' }, update: { type: 'boolean', default: false }, prebuilt: { type: 'boolean', default: false } },
 });
 const [hostname] = positionals;
 if (!hostname || !/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(hostname) || !/^[a-z0-9-]+$/.test(values.name)) {
   console.error('Usage: npm run deploy -- auth.example.com [--name authflair] [--route "/*"] [--dry-run]');
   process.exit(2);
 }
-const { name, route } = values;
+const { name, route, update } = values;
 if (route !== undefined && !route.startsWith('/')) {
   console.error('--route needs a path, such as --route "/*"');
   process.exit(2);
@@ -39,7 +42,8 @@ function run(args, { capture = false, allowFailure = false } = {}) {
   return { ok: result.status === 0, output: `${result.stdout ?? ''}${result.stderr ?? ''}` };
 }
 
-run(['vite', 'build']);
+// CI builds in an earlier step, which doesn't get the Cloudflare token.
+if (!values.prebuilt) run(['vite', 'build']);
 
 // Wrangler reads bucket names only from the config file.
 const config = readFileSync('wrangler.jsonc', 'utf8').replace('"authflair-images"', JSON.stringify(bucket));
@@ -48,7 +52,7 @@ const base = ['--config', 'wrangler.production.jsonc', '--name', name];
 
 const secretsFile = `.secrets/${name}.json`;
 let secretArgs = [];
-if (!dryRun) {
+if (!dryRun && !update) {
   const existing = run(['wrangler', 'secret', 'list', ...base], { capture: true, allowFailure: true });
   if (!existing.output.includes('ENCRYPTION_KEY')) {
     if (!existing.ok && !/not found|does not exist|10007/i.test(existing.output)) {
@@ -69,7 +73,7 @@ if (!dryRun) {
   }
 }
 
-run(['wrangler', 'deploy', ...base, ...(route ? ['--route', `${hostname}${route}`] : ['--domain', hostname]), '--var', `APP_URL:https://${hostname}`, ...secretArgs, ...(dryRun ? ['--dry-run'] : [])]);
+run(['wrangler', 'deploy', ...base, ...(update ? [] : route ? ['--route', `${hostname}${route}`] : ['--domain', hostname]), '--var', `APP_URL:https://${hostname}`, ...secretArgs, ...(dryRun ? ['--dry-run'] : [])]);
 
 if (secretArgs.length) {
   console.log(`\nDeployed to https://${hostname}. The new certificate can take a few minutes.`);
