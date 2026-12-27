@@ -98,6 +98,16 @@ async function readBody(request: Request, limit: number): Promise<Uint8Array<Arr
   return body;
 }
 
+/** Adds whether the page and its script are really there. A missing file would come back as the page itself. */
+async function health(env: Env, server: Response): Promise<Response> {
+  const asset = (path: string) => env.ASSETS.fetch(new URL(path, env.APP_URL));
+  const script = /src="(\/assets\/[^"]+\.js)"/.exec(await (await asset('/')).text())?.[1];
+  const page = script !== undefined && ((await asset(script)).headers.get('content-type') ?? '').includes('javascript');
+  const checks: Record<string, boolean> = server.ok ? { ...((await server.json()) as Record<string, boolean>), interface: page } : { server: false };
+  const healthy = Object.values(checks).every(Boolean);
+  return Response.json({ healthy, version: env.VERSION_ID ?? 'dev', checks }, { status: healthy ? 200 : 503, headers: { 'cache-control': 'no-store' } });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -121,6 +131,7 @@ export default {
       if (body === undefined) return Response.json({ title: 'Payload Too Large', status: 413, detail: 'The request is too large', code: 'invalid_request_body' }, { status: 413 });
       headers.delete('content-length');
       const stub = env.AUTH.get(env.AUTH.idFromName('main'));
+      if (url.pathname === '/.well-known/authflair-health') return health(env, await stub.fetch(new Request(url, { headers })));
       response = await stub.fetch(new Request(request.url, { method: request.method, headers, body, redirect: 'manual' }));
       response = new Response(response.body, response);
     } else {

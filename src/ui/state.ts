@@ -40,6 +40,7 @@ export interface AppState {
   user: User | null;
   hasPasskey: boolean;
   setUp: boolean;
+  notice: string;
   config: Record<string, string>;
 }
 

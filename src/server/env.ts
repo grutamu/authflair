@@ -8,4 +8,8 @@ export interface Env {
   ENCRYPTION_KEY: string;
   /** Unlocks first-time setup, import and admin recovery. Unset it once setup is done. */
   SETUP_TOKEN?: string;
+  /** Commit this version was built from. */
+  VERSION_ID?: string;
+  /** Shown above every page, to tell a test instance from the real one. */
+  NOTICE?: string;
 }

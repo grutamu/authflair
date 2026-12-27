@@ -15,6 +15,11 @@ function Redirect({ to }: { to: string }) {
   return null;
 }
 
+function Banner() {
+  const { notice } = useAppState();
+  return notice ? <p class="banner" role="note">{notice}</p> : null;
+}
+
 function App() {
   const url = useLocation();
   const { user, hasPasskey, setUp } = useAppState();
@@ -63,6 +68,6 @@ function App() {
 
 const root = document.getElementById('app')!;
 refreshState().then(
-  () => render(<><App /><IdentityPrompt /></>, root),
+  () => render(<><Banner /><App /><IdentityPrompt /></>, root),
   () => render(<div class="center"><section class="badge"><h1>Can’t connect</h1><p>The server isn’t responding. Wait a moment, then reload this page.</p></section></div>, root),
 );

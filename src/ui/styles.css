@@ -95,6 +95,9 @@ input.code { font: 600 1.25rem ui-monospace, Menlo, monospace; letter-spacing: 0
 summary { cursor: pointer; font-weight: 600; }
 .claim { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.5rem; }
 
+/* Tells a test instance from the real one, whatever its colors are */
+.banner { position: sticky; top: 0; z-index: 1; padding: 0.55rem 1rem; text-align: center; font-weight: 600; color: #fff; background: #7a1fa2; }
+
 /* Signed-in area */
 
 .topbar { display: flex; align-items: center; gap: 0.5rem 1.75rem; padding: 0.7rem max(1rem, (100% - 60rem) / 2); background: var(--surface); border-bottom: 1px solid var(--line); }

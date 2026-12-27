@@ -1,5 +1,7 @@
 import type { App } from '../app.ts';
 import { BROWSER_COOKIE, newRouter, readCookie, SESSION_COOKIE, sessionPrincipal, setCookie, type Ctx } from '../http.ts';
+import { startLogin } from '../services/passkeys.ts';
+import { isSetUp } from '../services/access.ts';
 import { rateLimitKey } from '../util.ts';
 import { OIDC_SCOPES } from '../../shared/scopes.ts';
 import { handleAuthorize, startDeviceAuthorization, type AuthorizeOutcome, type Browser } from './authorize.ts';
@@ -85,7 +87,18 @@ export function oidcRoutes(app: App) {
   const metadata = (c: Ctx) => c.json(discovery(app.issuer), 200, { 'cache-control': 'public, max-age=300' });
   router.get('/.well-known/openid-configuration', metadata);
   router.get('/.well-known/oauth-authorization-server', metadata);
-  router.get('/.well-known/jwks.json', async (c) => c.json(await app.keys.jwks(), 200, { 'cache-control': 'public, max-age=300' }));
+  router.get('/.well-known/jwks.json', async (c) => c.json(await app.keys.jwks(), 200, { 'cache-control': 'public, max-age=300', 'x-authflair-version': app.env.VERSION_ID ?? 'dev' }));
+  // Runs the parts a sign-in needs, for the check after a deployment. The Worker adds the interface to it.
+  router.get('/.well-known/authflair-health', async (c) => {
+    limit(c, 'health', 60);
+    const token = await app.keys.sign({ iss: app.issuer, exp: Math.floor(Date.now() / 1000) + 60 }, 'health');
+    const checks = {
+      storage: isSetUp(app.db),
+      signing: await app.keys.verify(token, app.issuer, 'health').then(() => true, () => false),
+      passkeys: (await startLogin(app)).options.rpId === app.rpId,
+    };
+    return c.json(checks, 200, { 'cache-control': 'no-store' });
+  });
   router.get('/.well-known/passkey-endpoints', (c) => c.json({ enroll: `${app.issuer}/account`, manage: `${app.issuer}/account` }));
 
   router.get('/authorize', async (c) => {
