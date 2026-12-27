@@ -1,6 +1,6 @@
 export type SqlValue = string | number | null | ArrayBuffer;
 
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: readonly string[] = [
   `
   CREATE TABLE config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
@@ -275,6 +275,32 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX audit_logs_created ON audit_logs(created_at);
   CREATE INDEX audit_logs_user ON audit_logs(user_id);
+  `,
+  `
+  CREATE INDEX IF NOT EXISTS audit_logs_event ON audit_logs(event);
+  CREATE INDEX IF NOT EXISTS audit_logs_client_name ON audit_logs(json_extract(data, '$.clientName')) WHERE json_extract(data, '$.clientName') IS NOT NULL;
+
+  CREATE INDEX IF NOT EXISTS used_challenges_expires ON used_challenges(expires_at);
+  CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
+  CREATE INDEX IF NOT EXISTS login_codes_expires ON login_codes(expires_at);
+  CREATE INDEX IF NOT EXISTS signup_tokens_expires ON signup_tokens(expires_at);
+  CREATE INDEX IF NOT EXISTS device_logins_expires ON device_logins(expires_at);
+  CREATE INDEX IF NOT EXISTS access_tokens_expires ON access_tokens(expires_at);
+  CREATE INDEX IF NOT EXISTS refresh_tokens_expires ON refresh_tokens(expires_at);
+  CREATE INDEX IF NOT EXISTS grants_expires ON grants(expires_at);
+  CREATE INDEX IF NOT EXISTS auth_codes_expires ON auth_codes(expires_at);
+  CREATE INDEX IF NOT EXISTS device_codes_expires ON device_codes(expires_at);
+
+  CREATE INDEX IF NOT EXISTS api_keys_user ON api_keys(user_id);
+  CREATE INDEX IF NOT EXISTS client_groups_group ON client_groups(group_id);
+  CREATE INDEX IF NOT EXISTS grants_client ON grants(client_id);
+  CREATE INDEX IF NOT EXISTS auth_codes_session ON auth_codes(session_id);
+  CREATE INDEX IF NOT EXISTS auth_codes_user ON auth_codes(user_id);
+  CREATE INDEX IF NOT EXISTS device_codes_client ON device_codes(client_id);
+  CREATE INDEX IF NOT EXISTS device_codes_session ON device_codes(session_id);
+  CREATE INDEX IF NOT EXISTS device_codes_user ON device_codes(user_id);
+  CREATE INDEX IF NOT EXISTS login_codes_user ON login_codes(user_id);
+  CREATE INDEX IF NOT EXISTS device_logins_user ON device_logins(user_id);
   `,
 ];
 

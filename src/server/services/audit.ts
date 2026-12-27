@@ -92,7 +92,7 @@ export function listAuditLogs(db: DB, query: ListQuery, filters: AuditFilters) {
 /** What the audit log can be filtered by: app names, and usernames by user ID. */
 export const auditFilterValues = (db: DB) => ({
   clientNames: db
-    .all<{ name: string }>(`SELECT DISTINCT json_extract(data, '$.clientName') AS name FROM audit_logs WHERE name IS NOT NULL ORDER BY name`)
+    .all<{ name: string }>(`SELECT DISTINCT json_extract(data, '$.clientName') AS name FROM audit_logs WHERE json_extract(data, '$.clientName') IS NOT NULL ORDER BY name`)
     .map((row) => row.name),
   users: Object.fromEntries(db.all<{ id: string; username: string }>('SELECT id, username FROM users ORDER BY username').map((row) => [row.id, row.username])),
 });
