@@ -123,4 +123,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems [privately](SEC
 
 ## License
 
-[BSD 2-Clause](LICENSE). Authflair is not affiliated with Pocket ID.
+[MIT](LICENSE). Authflair is not affiliated with Pocket ID.
