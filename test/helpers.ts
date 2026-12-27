@@ -67,6 +67,8 @@ export class Browser {
 /** A software passkey, so the tests go through the real WebAuthn verification. */
 export class Passkey {
   counter = 0;
+  /** Synced passkeys don't count and always report 0. */
+  counts = true;
   userHandle = '';
   private constructor(public id: Uint8Array, private key: CryptoKeyPair | { privateKey: CryptoKey }, private cose: Uint8Array) {}
 
@@ -85,7 +87,7 @@ export class Passkey {
   }
 
   private async authData(flags: number, attested = new Uint8Array(), rpId = new URL(ORIGIN).hostname) {
-    this.counter++;
+    if (this.counts) this.counter++;
     const counter = new Uint8Array(4);
     new DataView(counter.buffer).setUint32(0, this.counter);
     return concat(await sha256(rpId), new Uint8Array([flags]), counter, attested);
@@ -129,8 +131,9 @@ export class Passkey {
   }
 }
 
-export async function registerPasskey(browser: Browser): Promise<Passkey> {
+export async function registerPasskey(browser: Browser, counts = true): Promise<Passkey> {
   const passkey = await Passkey.create();
+  passkey.counts = counts;
   const { sessionId, options } = await browser.post('/api/webauthn/register/start');
   await browser.post('/api/webauthn/register/finish', { sessionId, response: await passkey.register(options) });
   return passkey;
@@ -187,8 +190,8 @@ export async function authorize(browser: Browser, clientId: string, params: Reco
     const id = location.pathname.split('/')[2]!;
     const { step } = await browser.get(`/api/oidc/interactions/${id}`);
     if (step !== 'consent') throw new Error(`Unexpected step ${step}`);
-    await browser.post(`/api/oidc/interactions/${id}`, { action: 'consent' });
-    location = locationOf(await browser.fetch(`/authorize?interaction=${id}`));
+    const answered = await browser.post(`/api/oidc/interactions/${id}`, { action: 'consent' });
+    location = locationOf(await browser.fetch(`/authorize?interaction=${answered.id}`));
   }
   return location.searchParams;
 }

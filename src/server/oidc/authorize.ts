@@ -12,7 +12,7 @@ import type { DeviceCodeRow } from './tokens.ts';
 
 const CODE_TTL = MINUTE;
 const INTERACTION_TTL = HOUR;
-const MAX_REQUEST_SIZE = 8 * 1024;
+const MAX_REQUEST_SIZE = 6 * 1024;
 
 export interface AuthorizeRequest {
   clientId: string;
@@ -26,15 +26,18 @@ export interface AuthorizeRequest {
   maxAge?: number;
 }
 
-interface InteractionRow {
-  id: string;
-  browser_hash: string;
-  client_id: string;
-  request: string;
-  account_session: string | null;
-  consent_user: string | null;
-  denied: number;
-  created_at: number;
+/**
+ * A sign-in request the user still has to act on. The browser carries it, signed and tied to its cookie.
+ * It says what was asked and answered, never that someone is signed in.
+ */
+interface Interaction {
+  request: AuthorizeRequest;
+  createdAt: number;
+  /** The session the user chose to continue with. */
+  accountSession?: string;
+  /** The user who gave permission. */
+  consentUser?: string;
+  denied?: boolean;
 }
 
 export interface Browser {
@@ -50,7 +53,7 @@ export type AuthorizeOutcome =
   /** The user has to do something first. `secret` is set when the browser needs a new cookie. */
   | { type: 'interact'; interactionId: string; secret?: string }
   /** The request can't be trusted enough to send the user back to the app. */
-  | { type: 'error'; code: string; message: string };
+  | { type: 'error'; code: string };
 
 export type InteractionStep = 'login' | 'select_account' | 'reauthenticate' | 'consent' | 'denied' | 'done';
 
@@ -62,22 +65,22 @@ function filterScopes(raw: string | undefined): string[] {
 type Parsed = { ok: true; request: AuthorizeRequest; client: ClientRow } | { ok: false; outcome: AuthorizeOutcome };
 
 function parseRequest(app: App, search: URLSearchParams): Parsed {
-  const fatal = (code: string, message: string): Parsed => ({ ok: false, outcome: { type: 'error', code, message } });
-  if (search.toString().length > MAX_REQUEST_SIZE) return fatal('invalid_request', 'The sign-in request is too large.');
+  const fatal = (code: string): Parsed => ({ ok: false, outcome: { type: 'error', code } });
+  if (search.toString().length > MAX_REQUEST_SIZE) return fatal('invalid_request');
   let params: Map<string, string>;
   try {
     params = uniqueParams(search);
-  } catch (error) {
-    return fatal('invalid_request', error instanceof OAuthError ? error.description : 'The sign-in request is invalid.');
+  } catch {
+    return fatal('invalid_request');
   }
   const get = (name: string) => params.get(name) || undefined;
 
   const client = getClientRow(app.db, get('client_id') ?? '');
-  if (!client) return fatal('invalid_client', 'The app that sent you here is not registered.');
-  if (client.disabled) return fatal('client_disabled', `${client.name} is currently disabled.`);
+  if (!client) return fatal('invalid_client');
+  if (client.disabled) return fatal('client_disabled');
   const redirectUri = get('redirect_uri');
   if (!redirectUri || !matchCallbackUrl(callbackUrlsOf(client), redirectUri)) {
-    return fatal('invalid_redirect_uri', `The callback URL ${client.name} sent is not registered for it.`);
+    return fatal('invalid_redirect_uri');
   }
 
   // From here on the callback URL is known to belong to the client, so errors go back to it.
@@ -90,6 +93,8 @@ function parseRequest(app: App, search: URLSearchParams): Parsed {
   });
 
   if (mode && mode !== responseMode) return fail('invalid_request', 'The response_mode is not supported');
+  // RFC 6749 only allows printable characters here.
+  if (/[^\x20-\x7e]/.test((state ?? '') + (get('nonce') ?? ''))) return fail('invalid_request', 'The state or nonce contains characters that are not allowed');
   if (params.has('request')) return fail('request_not_supported', 'Request objects are not supported');
   if (params.has('request_uri')) return fail('request_uri_not_supported', 'Request URIs are not supported');
   if (get('response_type') !== 'code') return fail('unsupported_response_type', 'Only the code response type is supported');
@@ -134,31 +139,28 @@ const hasConsent = (db: DB, userId: string, clientId: string, scopes: string[]) 
  * The next thing the user has to do. It is always derived from the current session, never remembered as done,
  * so switching accounts halfway can't carry one user's answers over to another.
  */
-function nextStep(app: App, request: AuthorizeRequest, client: ClientRow, browser: Browser, interaction?: InteractionRow): InteractionStep {
+function nextStep(app: App, request: AuthorizeRequest, client: ClientRow, browser: Browser, interaction?: Interaction): InteractionStep {
   const { session, user } = browser;
   if (interaction?.denied) return 'denied';
   if (!session || !user) return 'login';
-  if (request.prompt.includes('select_account') && interaction?.account_session !== session.id) return 'select_account';
+  if (request.prompt.includes('select_account') && interaction?.accountSession !== session.id) return 'select_account';
   if (!mayUseClient(app.db, user.id, client.id)) return 'denied';
 
-  const provenSinceRequest = interaction !== undefined && session.authenticated_at > interaction.created_at;
+  const provenSinceRequest = interaction !== undefined && session.authenticated_at > interaction.createdAt;
   const tooOld = request.maxAge !== undefined && Date.now() - session.authenticated_at >= request.maxAge * 1000;
   if ((request.prompt.includes('login') || client.requires_reauthentication || tooOld) && !provenSinceRequest) return 'reauthenticate';
 
-  if (interaction?.consent_user === user.id) return 'done';
+  if (interaction?.consentUser === user.id) return 'done';
   if (request.prompt.includes('consent')) return 'consent';
   return client.skip_consent || hasConsent(app.db, user.id, client.id, request.scopes) ? 'done' : 'consent';
 }
 
-async function issueCode(app: App, request: AuthorizeRequest, client: ClientRow, browser: Required<Pick<Browser, 'session' | 'user'>>, meta: Meta, interactionId?: string): Promise<AuthorizeOutcome> {
+async function issueCode(app: App, request: AuthorizeRequest, client: ClientRow, browser: Required<Pick<Browser, 'session' | 'user'>>, meta: Meta): Promise<AuthorizeOutcome> {
   const { db } = app;
   const { session, user } = browser;
   const code = randomToken();
   const codeHash = await hash(code);
   db.tx(() => {
-    if (interactionId && !db.get('DELETE FROM interactions WHERE id = ? RETURNING id', interactionId)) {
-      throw new ApiError(400, 'not_found', 'This sign-in request was already used');
-    }
     const known = hasConsent(db, user.id, client.id, request.scopes);
     recordConsent(db, user.id, client.id, request.scopes);
     if (request.codeChallenge && !client.pkce_supported) db.run('UPDATE clients SET pkce_supported = 1 WHERE id = ?', client.id);
@@ -183,26 +185,27 @@ function recordConsent(db: DB, userId: string, clientId: string, scopes: string[
   );
 }
 
-async function loadInteraction(db: DB, id: string, secret: string | undefined): Promise<InteractionRow | undefined> {
-  const browserHash = await hash(secret ?? '');
-  return db.get<InteractionRow>('SELECT * FROM interactions WHERE id = ? AND browser_hash = ? AND expires_at > ?', id, browserHash, Date.now());
+const seal = (app: App, interaction: Interaction, secret: string) =>
+  app.sealer.seal(interaction, `interaction:${secret}`, Math.max(1, interaction.createdAt + INTERACTION_TTL - Date.now()));
+
+/** Opens an interaction, and checks again that the app and its callback URL are still registered. */
+async function openInteraction(app: App, id: string, secret: string | undefined) {
+  const interaction = secret ? await app.sealer.open<Interaction>(id, `interaction:${secret}`) : undefined;
+  const client = interaction && getClientRow(app.db, interaction.request.clientId);
+  if (!interaction || !client || client.disabled || !matchCallbackUrl(callbackUrlsOf(client), interaction.request.redirectUri)) return undefined;
+  return { interaction, client, request: interaction.request };
 }
 
 export async function handleAuthorize(app: App, params: URLSearchParams, browser: Browser, meta: Meta): Promise<AuthorizeOutcome> {
-  const { db } = app;
-  let interaction: InteractionRow | undefined;
+  let interaction: Interaction | undefined;
   let request: AuthorizeRequest;
   let client: ClientRow;
 
   const interactionId = params.get('interaction');
   if (interactionId) {
-    interaction = await loadInteraction(db, interactionId, browser.secret);
-    const found = interaction && getClientRow(db, interaction.client_id);
-    if (!interaction || !found || found.disabled) {
-      return { type: 'error', code: 'interaction_expired', message: 'This sign-in request has expired. Go back to the app and try again.' };
-    }
-    request = JSON.parse(interaction.request) as AuthorizeRequest;
-    client = found;
+    const opened = await openInteraction(app, interactionId, browser.secret);
+    if (!opened) return { type: 'error', code: 'interaction_expired' };
+    ({ interaction, request, client } = opened);
   } else {
     const parsed = parseRequest(app, params);
     if (!parsed.ok) return parsed.outcome;
@@ -210,36 +213,23 @@ export async function handleAuthorize(app: App, params: URLSearchParams, browser
   }
 
   const step = nextStep(app, request, client, browser, interaction);
-  if (step === 'done') return issueCode(app, request, client, { session: browser.session!, user: browser.user! }, meta, interaction?.id);
+  if (step === 'done') return issueCode(app, request, client, { session: browser.session!, user: browser.user! }, meta);
   if (request.prompt.includes('none')) {
     const error = { login: 'login_required', reauthenticate: 'login_required', select_account: 'account_selection_required', consent: 'consent_required', denied: 'access_denied' }[step];
     return respond(app, request, { error, error_description: 'The user has to interact with the sign-in page' });
   }
-  if (step === 'denied') {
-    if (interaction?.denied) {
-      db.run('DELETE FROM interactions WHERE id = ?', interaction.id);
-      return respond(app, request, { error: 'access_denied', error_description: 'The user denied the request' });
-    }
-    // Shown here instead of returned to the app, so the user can switch to an account that has access.
-  }
-  if (interaction) return { type: 'interact', interactionId: interaction.id };
+  if (interaction?.denied) return respond(app, request, { error: 'access_denied', error_description: 'The user denied the request' });
+  // A user without access is told so here instead of sent back, so they can switch to an account that has it.
+  if (interactionId) return { type: 'interact', interactionId };
 
   const secret = browser.secret ?? randomToken();
-  const id = randomToken(32);
-  const browserHash = await hash(secret);
-  const now = Date.now();
-  db.run(
-    'INSERT INTO interactions (id, browser_hash, client_id, request, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
-    id, browserHash, client.id, JSON.stringify(request), now, now + INTERACTION_TTL,
-  );
-  return { type: 'interact', interactionId: id, secret: browser.secret ? undefined : secret };
+  return { type: 'interact', interactionId: await seal(app, { request, createdAt: Date.now() }, secret), secret: browser.secret ? undefined : secret };
 }
 
 async function requireInteraction(app: App, id: string, browser: Browser) {
-  const interaction = await loadInteraction(app.db, id, browser.secret);
-  const client = interaction && getClientRow(app.db, interaction.client_id);
-  if (!interaction || !client) throw new ApiError(404, 'interaction_expired', 'This sign-in request has expired. Go back to the app and try again.');
-  return { interaction, client, request: JSON.parse(interaction.request) as AuthorizeRequest };
+  const opened = await openInteraction(app, id, browser.secret);
+  if (!opened) throw new ApiError(404, 'interaction_expired', 'This sign-in request has expired. Go back to the app and try again.');
+  return opened;
 }
 
 export async function getInteraction(app: App, id: string, browser: Browser) {
@@ -254,29 +244,30 @@ export async function getInteraction(app: App, id: string, browser: Browser) {
 }
 export type InteractionDto = Awaited<ReturnType<typeof getInteraction>>;
 
-export async function answerInteraction(app: App, id: string, browser: Browser, answer: { action?: unknown; scopes?: unknown }): Promise<InteractionDto> {
-  const { db } = app;
+/** Returns the interaction with the answer in it, under a new ID that replaces the old one. */
+export async function answerInteraction(app: App, id: string, browser: Browser, principal: Principal | undefined, answer: { action?: unknown; scopes?: unknown }): Promise<InteractionDto> {
   const { interaction, client, request } = await requireInteraction(app, id, browser);
   const step = nextStep(app, request, client, browser, interaction);
   const wrongStep = () => new ApiError(409, 'validation_failed', 'This step is no longer needed. Reload the page.');
 
+  let answered: Interaction;
   if (answer.action === 'deny') {
-    db.run('UPDATE interactions SET denied = 1 WHERE id = ?', id);
-  } else if (!browser.user) {
+    answered = { ...interaction, denied: true };
+  } else if (!principal?.session) {
     throw notSignedIn();
   } else if (answer.action === 'continue') {
     if (step !== 'select_account') throw wrongStep();
-    db.run('UPDATE interactions SET account_session = ? WHERE id = ?', browser.session!.id, id);
+    answered = { ...interaction, accountSession: principal.session.id };
   } else if (answer.action === 'consent') {
     if (step !== 'consent') throw wrongStep();
     const scopes = narrowScopes(request.scopes, answer.scopes);
-    db.tx(() => {
-      db.run('UPDATE interactions SET consent_user = ?, request = ? WHERE id = ?', browser.user!.id, JSON.stringify({ ...request, scopes }), id);
-    });
+    // This access outlives the session, so a stolen session cookie must not be enough to give it away.
+    if (scopes.includes('offline_access')) requireSudo(principal);
+    answered = { ...interaction, consentUser: principal.user.id, request: { ...request, scopes } };
   } else {
     throw new ApiError(400, 'validation_failed', 'Unknown action');
   }
-  return getInteraction(app, id, browser);
+  return getInteraction(app, await seal(app, answered, browser.secret!), browser);
 }
 
 /** The user may only remove scopes, never add any, and signing in doesn't work without openid. */
@@ -289,11 +280,14 @@ function narrowScopes(requested: string[], approved: unknown): string[] {
 // Device authorization grant (RFC 8628)
 
 const DEVICE_CODE_TTL = 15 * MINUTE;
+const MAX_DEVICE_CODES = 200;
 
 export async function startDeviceAuthorization(app: App, request: Request, meta: Meta) {
   const form = await readForm(request);
   const client = await authenticateClient(app, request, form, meta.ip);
   if (!client.device_code_enabled) throw new OAuthError('unauthorized_client', 'This app may not use the device code flow');
+  const live = app.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM device_codes WHERE expires_at > ?', Date.now())!.n;
+  if (live >= MAX_DEVICE_CODES) throw new OAuthError('temporarily_unavailable', 'Too many devices are waiting to sign in', 503);
   const deviceCode = randomToken();
   const userCode = randomCode(8);
   const codeHash = await hash(deviceCode);
@@ -332,7 +326,7 @@ export function decideDeviceCode(app: App, principal: Principal, code: string, i
     db.run(`UPDATE device_codes SET status = 'denied' WHERE code_hash = ?`, row.code_hash);
     return;
   }
-  if (client.requires_reauthentication) requireSudo(principal, MINUTE);
+  requireSudo(principal, client.requires_reauthentication ? MINUTE : undefined);
   // Read again, because proving the passkey just now moved auth_time.
   const session = principal.session!;
   const user = getUserRow(db, principal.user.id);
@@ -342,8 +336,8 @@ export function decideDeviceCode(app: App, principal: Principal, code: string, i
     const known = hasConsent(db, user.id, client.id, approved);
     recordConsent(db, user.id, client.id, approved);
     db.run(
-      `UPDATE device_codes SET status = 'approved', user_id = ?, scope = ?, auth_time = ?, amr = ? WHERE code_hash = ?`,
-      user.id, approved.join(' '), session.authenticated_at, session.amr, row.code_hash,
+      `UPDATE device_codes SET status = 'approved', user_id = ?, session_id = ?, scope = ?, auth_time = ?, amr = ? WHERE code_hash = ?`,
+      user.id, session.id, approved.join(' '), session.authenticated_at, session.amr, row.code_hash,
     );
     audit(db, known ? 'DEVICE_CODE_AUTHORIZATION' : 'NEW_DEVICE_CODE_AUTHORIZATION', principal.meta, user, { clientID: client.id, clientName: client.name });
   });

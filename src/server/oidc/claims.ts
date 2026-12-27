@@ -62,7 +62,8 @@ export function userClaims(app: App, user: UserRow, client: ClientRow, scopes: s
       ...(user.locale ? { locale: user.locale } : {}),
     });
   }
-  if (has('email') && user.email) Object.assign(claims, { email: user.email, email_verified: !!user.email_verified });
+  // Apps may give access by email alone, so an address that a user only typed in while signing up is not passed on.
+  if (has('email') && user.email && !user.email_unconfirmed) Object.assign(claims, { email: user.email, email_verified: !!user.email_verified });
   if (has('groups') || has('client_groups')) {
     const groups = userGroups(db, user.id);
     if (has('groups')) claims.groups = groups.map((group) => group.name);

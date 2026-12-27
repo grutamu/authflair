@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import type { App } from '../app.ts';
 import { getClientRow, secretRows, type ClientRow } from '../services/clients.ts';
-import { fromBase64, fromUtf8, hash, OAuthError, safeEqual } from '../util.ts';
+import { fromBase64, fromUtf8, hash, OAuthError, rateLimitKey, safeEqual } from '../util.ts';
 
 /** Reads a form-encoded protocol request. RFC 6749 forbids repeating a parameter. */
 export async function readForm(request: Request): Promise<Map<string, string>> {
@@ -66,7 +66,9 @@ async function secretMatches(app: App, client: ClientRow, secret: string, ip: st
       if (safeEqual(known, digest)) return true;
       continue;
     }
-    app.limiter.check(`bcrypt:${ip}`, 20, 60_000);
+    // Comparing is expensive, so guesses are limited per network and per app.
+    app.limiter.check(`bcrypt:${rateLimitKey(ip)}`, 10, 60_000);
+    app.limiter.check(`bcrypt-client:${client.id}`, 30, 60_000);
     if (await bcrypt.compare(secret, row.hash)) {
       verifiedBcrypt.set(row.hash, digest);
       return true;

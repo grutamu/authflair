@@ -80,7 +80,7 @@ function UserFields({ user }: { user?: User }) {
       </div>
       <Field label="Username" name="username" defaultValue={user?.username} maxLength={50} required autocapitalize="none" spellcheck={false} />
       <Field label="Email" name="email" type="email" defaultValue={user?.email ?? ''} required={config.requireUserEmail === 'true'} />
-      <Check label="Email is verified" name="emailVerified" defaultChecked={user?.emailVerified} hint="Tells apps they can trust this address." />
+      <Check label="Email is verified" name="emailVerified" defaultChecked={user?.emailVerified} hint={user?.emailUnconfirmed ? 'They entered this address when they signed up. Apps don’t receive it until you tick this.' : 'Tells apps they can trust this address.'} />
       <Check label="Admin" name="isAdmin" defaultChecked={user?.isAdmin} hint="Can change everything in this server." />
     </>
   );

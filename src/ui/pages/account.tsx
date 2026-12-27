@@ -74,9 +74,9 @@ export function AccountPage() {
               <Field label="Last name" name="lastName" defaultValue={user!.lastName} maxLength={50} />
             </div>
             <Field label="Display name" name="displayName" defaultValue={user!.displayName} maxLength={100} required />
-            <Field label="Username" name="username" defaultValue={user!.username} maxLength={50} required />
           </fieldset>
-          <Field label="Email" name="email" type="email" defaultValue={user!.email ?? ''} disabled={!user!.isAdmin} hint={user!.isAdmin ? undefined : 'Ask an admin to change your email address.'} />
+          <Field label="Username" name="username" defaultValue={user!.username} maxLength={50} required disabled={!user!.isAdmin} />
+          <Field label="Email" name="email" type="email" defaultValue={user!.email ?? ''} disabled={!user!.isAdmin} hint={user!.isAdmin ? undefined : 'Apps recognize you by your username and email, so only an admin can change them.'} />
         </Form>
       </section>
       <Passkeys />

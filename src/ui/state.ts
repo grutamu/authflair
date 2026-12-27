@@ -30,7 +30,8 @@ export function useLocation(): URL {
 export function safePath(path: string | null): string {
   if (!path) return '/';
   const url = new URL(path, location.origin);
-  return path.startsWith('/') && url.origin === location.origin ? url.pathname + url.search : '/';
+  const result = url.pathname + url.search;
+  return path.startsWith('/') && url.origin === location.origin && !result.startsWith('//') ? result : '/';
 }
 
 // Session

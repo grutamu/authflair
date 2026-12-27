@@ -115,11 +115,12 @@ export function revokeSession(app: App, principal: Principal, userId: string, se
   audit(app.db, own ? 'SIGNED_OUT' : 'SESSION_REVOKED', principal.meta, subject, {}, principal);
 }
 
-/** With `exceptId`, keeps that session. Without it, signs the user out everywhere, including apps with offline_access. */
+/** Signs the user out everywhere, including in apps with offline_access. With `exceptId`, that session and its apps stay. */
 export function revokeAllSessions(app: App, principal: Principal, userId: string, exceptId?: string): void {
   const ids = app.db.all<{ id: string }>('SELECT id FROM sessions WHERE user_id = ?', userId).map((s) => s.id).filter((id) => id !== exceptId);
   endSessions(app.db, ids);
-  if (!exceptId) revokeAllGrants(app.db, userId);
+  if (exceptId) app.db.run('DELETE FROM grants WHERE user_id = ? AND session_id IS NOT ?', userId, exceptId);
+  else revokeAllGrants(app.db, userId);
   const subject = app.db.get<{ id: string; username: string }>('SELECT id, username FROM users WHERE id = ?', userId);
   if (!subject) throw notFound('User');
   audit(app.db, 'SESSION_REVOKED', principal.meta, subject, { sessionCount: String(ids.length) }, principal);

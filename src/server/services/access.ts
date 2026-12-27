@@ -1,6 +1,6 @@
 /** Ways to get in without a passkey: login codes, signup links, signing in from another device, first setup, and API keys. */
 import { z } from 'zod';
-import { requireAdminAccess, requireSudo, type App, type Principal } from '../app.ts';
+import { requireAdminAccess, requireScope, requireSudo, type App, type Principal } from '../app.ts';
 import type { DB } from '../db.ts';
 import { ACCOUNT_SCOPES, ADMIN_SCOPES, SESSION_SCOPES, type Scope } from '../../shared/scopes.ts';
 import {
@@ -11,7 +11,7 @@ import { audit } from './audit.ts';
 import { configFlag, getConfig } from './config.ts';
 import { groupMinimalDto, type GroupRow } from './groups.ts';
 import { createSession, isSessionActive } from './sessions.ts';
-import { createUserSchema, getUserRow, insertUser, profileSchema, username, type UserRow } from './users.ts';
+import { assertFreeToChoose, createUserSchema, getUserRow, insertUser, profileSchema, username, type UserRow } from './users.ts';
 
 const expired = () => new ApiError(400, 'token_invalid_or_expired', 'This code or link is invalid or has expired');
 
@@ -137,6 +137,8 @@ export const listSignupTokens = (db: DB) =>
 
 export async function createSignupToken(app: App, principal: Principal, input: z.output<typeof createSignupTokenSchema>) {
   requireSudo(principal);
+  // Otherwise a key that may only invite people could put them, and so its holder, into any group.
+  if (input.userGroupIds.length) requireScope(principal, 'groups:write');
   const { db } = app;
   for (const id of input.userGroupIds) if (!db.get('SELECT 1 FROM groups WHERE id = ?', id)) throw notFound('Group');
   const token = randomToken(32);
@@ -171,7 +173,8 @@ export async function signUp(app: App, meta: Meta, input: unknown) {
       if (!row) throw expired();
       groupIds = (JSON.parse(row.group_ids) as string[]).filter((id) => app.db.get('SELECT 1 FROM groups WHERE id = ?', id));
     }
-    const row = insertUser(app.db, { ...profile, userGroupIds: groupIds, isAdmin: false, disabled: false, emailVerified: false });
+    assertFreeToChoose(app.db, profile);
+    const row = insertUser(app.db, { ...profile, userGroupIds: groupIds, isAdmin: false, disabled: false, emailVerified: false }, true);
     audit(app.db, 'ACCOUNT_CREATED', meta, row, { via: 'signup' });
     return row;
   });
@@ -181,6 +184,7 @@ export async function signUp(app: App, meta: Meta, input: unknown) {
 // Signing in on this device by approving it on another one
 
 const DEVICE_LOGIN_TTL = 10 * MINUTE;
+const MAX_DEVICE_LOGINS = 100;
 
 interface DeviceLoginRow {
   id: string;
@@ -202,6 +206,8 @@ function assertDeviceLoginEnabled(db: DB): void {
 
 export async function startDeviceLogin(app: App, meta: Meta) {
   assertDeviceLoginEnabled(app.db);
+  const live = app.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM device_logins WHERE expires_at > ?', Date.now())!.n;
+  if (live >= MAX_DEVICE_LOGINS) throw new ApiError(503, 'rate_limited', 'Too many devices are waiting. Use a passkey or try again in a few minutes.');
   const id = crypto.randomUUID();
   const secret = randomToken();
   const code = randomCode(8);

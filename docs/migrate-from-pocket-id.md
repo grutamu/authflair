@@ -16,7 +16,7 @@ This moves a Pocket ID v3 instance to Authflair on the **same hostname**, so pas
 
 - `*` in a callback hostname matches one label. `https://*.example.com` covers `a.example.com` but not `a.b.example.com`.
 - PKCE only accepts `S256`, not `plain`.
-- Only admins can change email addresses, because there is no email delivery to verify a new one.
+- Only admins can change usernames and email addresses. Apps recognize people by them, and there is no email delivery to verify a new address.
 - `client_groups` and all standard claims have the same names and values as in Pocket ID's built-in policy.
 
 ## Try it first

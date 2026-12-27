@@ -323,6 +323,7 @@ export function revokeAuthorization(app: App, principal: Principal, clientId: st
     if (!client || !db.get('SELECT 1 FROM consents WHERE user_id = ? AND client_id = ?', userId, clientId)) throw notFound('App');
     db.run('DELETE FROM consents WHERE user_id = ? AND client_id = ?', userId, clientId);
     db.run('DELETE FROM auth_codes WHERE user_id = ? AND client_id = ?', userId, clientId);
+    db.run('DELETE FROM device_codes WHERE user_id = ? AND client_id = ?', userId, clientId);
     db.run('DELETE FROM grants WHERE user_id = ? AND client_id = ?', userId, clientId);
     audit(db, 'CLIENT_AUTHORIZATION_REVOKED', principal.meta, principal.user, { clientID: clientId, clientName: client.name }, principal);
   });

@@ -1,6 +1,7 @@
 import { DB } from './db.ts';
 import type { Env } from './env.ts';
 import { SigningKeys } from './keys.ts';
+import { Sealer } from './seal.ts';
 import type { Meta } from './util.ts';
 import { ApiError, RateLimiter } from './util.ts';
 import type { Scope } from '../shared/scopes.ts';
@@ -11,6 +12,7 @@ import type { UserRow } from './services/users.ts';
 export class App {
   readonly db: DB;
   readonly keys: SigningKeys;
+  readonly sealer: Sealer;
   readonly limiter = new RateLimiter();
   readonly issuer: string;
   readonly rpId: string;
@@ -29,6 +31,7 @@ export class App {
     this.db = new DB(storage);
     this.db.migrate();
     this.keys = new SigningKeys(this.db, env.ENCRYPTION_KEY);
+    this.sealer = new Sealer(env.ENCRYPTION_KEY);
   }
 
   cookieName(name: string): string {

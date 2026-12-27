@@ -95,7 +95,11 @@ npm run build && npm run test:e2e             # real browser, set CHROMIUM to it
 
 - Sessions, codes, tokens, API keys and client secrets are stored only as hashes. Signing keys are encrypted with `ENCRYPTION_KEY`.
 - Authorization codes, passkey challenges and login codes work once. Using a code or an old refresh token twice revokes the grant.
-- Sensitive changes ask for the passkey again after 15 minutes, so a stolen session cookie can't be turned into lasting access.
+- Changes to users, groups, apps and settings, and granting an app offline access, need a passkey proof from the last 15 minutes. A stolen session cookie
+  can sign in to apps the user already allowed until the session ends.
+- Only admins can change usernames and email addresses, because apps recognize people by them. An address someone enters while signing up isn't sent to apps
+  until an admin confirms it, and former names can't be claimed through signup.
+- Requests from people who aren't signed in store nothing, except short-lived device codes, which are capped.
 - Groups, disabled accounts and disabled apps are checked again on every token refresh and userinfo request.
 - Whoever controls the Cloudflare account controls this service. Protect that account with a hardware key.
 

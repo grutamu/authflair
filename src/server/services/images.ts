@@ -6,13 +6,26 @@ import { getUserRow, type UserRow } from './users.ts';
 
 const MAX_IMAGE_SIZE = 2 * 1024 * 1024;
 
+/** Skips the XML declaration, comments and doctype in front of the root element in one pass. */
+function isSvg(text: string): boolean {
+  let rest = text.replace(/^\uFEFF/, '').trimStart();
+  for (const [start, end] of [['<?xml', '?>'], ['<!--', '-->'], ['<!DOCTYPE', '>'], ['<!--', '-->']] as const) {
+    while (rest.startsWith(start)) {
+      const at = rest.indexOf(end);
+      if (at < 0) return false;
+      rest = rest.slice(at + end.length).trimStart();
+    }
+  }
+  return /^<svg[\s>]/.test(rest);
+}
+
 /** Decides by content, never by the declared type or file name. */
 export function sniffImage(bytes: Uint8Array, allowSvg: boolean): string | undefined {
   const starts = (...signature: number[]) => signature.every((byte, i) => bytes[i] === byte);
   if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
   if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';
   if (starts(0x52, 0x49, 0x46, 0x46) && fromUtf8(bytes.subarray(8, 12)) === 'WEBP') return 'image/webp';
-  if (allowSvg && /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(fromUtf8(bytes.subarray(0, 4096)))) return 'image/svg+xml';
+  if (allowSvg && isSvg(fromUtf8(bytes.subarray(0, 4096)))) return 'image/svg+xml';
   return undefined;
 }
 

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { requireScope, type App, type Principal } from '../app.ts';
+import { requireScope, requireSudo, type App, type Principal } from '../app.ts';
 import { likePattern, paginate, type DB, type ListQuery, type SqlValue } from '../db.ts';
 import { inUse, invalid, iso, notFound } from '../util.ts';
 import { audit } from './audit.ts';
@@ -65,6 +65,7 @@ export function listGroups(db: DB, query: ListQuery) {
 }
 
 export function createGroup(app: App, principal: Principal, input: z.output<typeof createGroupSchema>): GroupDto {
+  requireSudo(principal);
   const id = crypto.randomUUID();
   app.db.tx(() => {
     if (app.db.get('SELECT 1 FROM groups WHERE name = ?', input.name)) throw inUse('Group name');
@@ -78,6 +79,7 @@ export function createGroup(app: App, principal: Principal, input: z.output<type
 }
 
 export function updateGroup(app: App, principal: Principal, id: string, input: z.output<typeof updateGroupSchema>): GroupDto {
+  requireSudo(principal);
   app.db.tx(() => {
     const row = getGroupRow(app.db, id);
     if (!row) throw notFound('Group');
@@ -93,6 +95,7 @@ export function updateGroup(app: App, principal: Principal, id: string, input: z
 }
 
 export function deleteGroup(app: App, principal: Principal, id: string): void {
+  requireSudo(principal);
   app.db.tx(() => {
     const row = getGroupRow(app.db, id);
     if (!row) throw notFound('Group');
@@ -104,6 +107,7 @@ export function deleteGroup(app: App, principal: Principal, id: string): void {
 
 export function setGroupUsers(app: App, principal: Principal, id: string, userIds: string[]): GroupDto {
   const { db } = app;
+  requireSudo(principal);
   db.tx(() => {
     const group = getGroupRow(db, id);
     if (!group) throw notFound('Group');
@@ -125,6 +129,7 @@ export function setGroupUsers(app: App, principal: Principal, id: string, userId
 export function setGroupClients(app: App, principal: Principal, id: string, clientIds: string[]): GroupDto {
   const { db } = app;
   requireScope(principal, 'clients:write');
+  requireSudo(principal);
   db.tx(() => {
     const group = getGroupRow(db, id);
     if (!group) throw notFound('Group');
@@ -153,6 +158,7 @@ export function setClaims(app: App, principal: Principal, type: 'user' | 'group'
   const { db } = app;
   const user = type === 'user' ? getUserRow(db, id) : undefined;
   if (type === 'user' ? !user : !getGroupRow(db, id)) throw notFound(type === 'user' ? 'User' : 'Group');
+  requireSudo(principal);
   if (user) protectAdmin(principal, user);
   const seen = new Set<string>();
   for (const { key } of claims) {
@@ -165,6 +171,8 @@ export function setClaims(app: App, principal: Principal, type: 'user' | 'group'
     for (const { key, value } of claims) {
       db.run('INSERT INTO custom_claims (owner_type, owner_id, key, value) VALUES (?, ?, ?, ?)', type, id, key, value);
     }
+    const names = claims.map((claim) => claim.key).join(', ').slice(0, 500);
+    audit(db, 'CLAIMS_UPDATED', principal.meta, user ?? null, { claims: names, ...(user ? {} : { groupName: getGroupRow(db, id)!.name }) }, principal);
   });
   return getClaims(db, type, id);
 }
