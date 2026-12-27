@@ -38,7 +38,8 @@
     "import": "node scripts/import-pocket-id.mjs",
     "recover": "node scripts/recover.mjs",
     "watch": "node scripts/watch.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "test:conformance": "node test/conformance/run.mjs"
   },
   "engines": {
     "node": ">=22.12"

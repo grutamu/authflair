@@ -22,7 +22,7 @@ function Banner() {
 
 function App() {
   const url = useLocation();
-  const { user, hasPasskey, setUp } = useAppState();
+  const { user, hasPasskey, setUp, canAdminister } = useAppState();
   const [, page = '', id = ''] = url.pathname.split('/');
 
   if (!setUp && page !== 'setup' && page !== 'error') return <Redirect to="/setup" />;
@@ -50,7 +50,7 @@ function App() {
           <Link href="/" aria-current={current('')}>Apps</Link>
           <Link href="/account" aria-current={current('account')}>Account</Link>
           <Link href="/activity" aria-current={current('activity')}>Activity</Link>
-          {user.isAdmin && <Link href="/admin/users" aria-current={current('admin')}>Admin</Link>}
+          {canAdminister && <Link href="/admin/users" aria-current={current('admin')}>Admin</Link>}
         </nav>
         <Link href="/account" class="me" aria-label={`Signed in as ${user.displayName}`}><UserPin user={user} size={34} /></Link>
       </header>
@@ -59,7 +59,8 @@ function App() {
         {page === '' ? <AppsPage />
           : page === 'account' ? <AccountPage />
           : page === 'activity' ? <ActivityPage />
-          : page === 'admin' && user.isAdmin ? <AdminPages path={url.pathname.split('/').slice(2)} />
+          : page === 'admin' && canAdminister ? <AdminPages path={url.pathname.split('/').slice(2)} />
+          : page === 'admin' && user.isAdmin ? <><h1>Not from here</h1><p>This server only allows administration from certain networks, and you’re on another one. Everything else works as usual.</p></>
           : <><h1>Page not found</h1><p><Link href="/">Go to your apps</Link></p></>}
       </main>
     </>

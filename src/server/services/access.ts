@@ -66,7 +66,8 @@ export async function exchangeLoginCode(app: App, meta: Meta, code: string, reme
 
 // Setup and recovery
 
-export async function assertSetupToken(app: App, token: string | undefined): Promise<void> {
+export async function assertSetupToken(app: App, token: string | undefined, meta: Meta): Promise<void> {
+  if (!app.allowsAdminFrom(meta)) throw new ApiError(403, 'admin_network_required', 'Setup only works from the networks this server allows administration from');
   const expected = app.env.SETUP_TOKEN;
   if (!expected || expected.length < 16) throw new ApiError(404, 'setup_not_available', 'Setup is not enabled on this server');
   if (!token || !safeEqual(await hash(token), await hash(expected))) throw new ApiError(401, 'invalid_token', 'The setup token is not correct');
@@ -76,7 +77,7 @@ export const isSetUp = (db: DB) => db.get('SELECT 1 FROM users') !== undefined;
 
 export async function setUpFirstAdmin(app: App, meta: Meta, input: unknown) {
   const { setupToken, ...profile } = z.object({ setupToken: z.string() }).and(createUserSchema).parse(input);
-  await assertSetupToken(app, setupToken);
+  await assertSetupToken(app, setupToken, meta);
   const user = app.db.tx(() => {
     if (isSetUp(app.db)) throw new ApiError(409, 'setup_already_completed', 'Setup is already complete');
     const row = insertUser(app.db, { ...profile, isAdmin: true, disabled: false, userGroupIds: [] });
@@ -88,7 +89,7 @@ export async function setUpFirstAdmin(app: App, meta: Meta, input: unknown) {
 
 /** Lets the operator back in when every admin lost their passkey. Whoever can set SETUP_TOKEN controls the deployment anyway. */
 export async function recoverAdmin(app: App, meta: Meta, token: string | undefined, name: unknown) {
-  await assertSetupToken(app, token);
+  await assertSetupToken(app, token, meta);
   const user = app.db.get<UserRow>(
     'SELECT * FROM users WHERE is_admin = 1 AND disabled = 0 AND (?1 IS NULL OR username = ?1) ORDER BY created_at LIMIT 1',
     typeof name === 'string' ? name : null,
@@ -294,9 +295,12 @@ const apiKeyDto = (row: ApiKeyRow) => ({
 });
 export type ApiKeyDto = ReturnType<typeof apiKeyDto>;
 
-export const grantableScopes = (user: UserRow): Scope[] => [...ACCOUNT_SCOPES, ...(user.is_admin ? ADMIN_SCOPES : [])];
+/** What a user may do from where they are, apart from what only a browser session may. */
+const roleScopes = (app: App, user: UserRow, meta: Meta): Scope[] => [...ACCOUNT_SCOPES, ...(user.is_admin && app.allowsAdminFrom(meta) ? ADMIN_SCOPES : [])];
 
-export const sessionScopes = (user: UserRow): Set<Scope> => new Set([...grantableScopes(user), ...SESSION_SCOPES]);
+export const sessionScopes = (app: App, user: UserRow, meta: Meta): Set<Scope> => new Set([...roleScopes(app, user, meta), ...SESSION_SCOPES]);
+
+export const isAdminElsewhere = (app: App, user: UserRow, meta: Meta) => !!user.is_admin && !app.allowsAdminFrom(meta);
 
 const keyName = z.string().trim().min(3).max(50);
 const keyScopes = z.array(z.string()).min(1);
@@ -309,8 +313,8 @@ export const createApiKeySchema = z.object({
 export const updateApiKeySchema = z.object({ name: keyName.optional(), description: z.string().max(1000).nullish(), scopes: keyScopes.optional() });
 export const renewApiKeySchema = z.object({ expiresAt: z.iso.datetime({ offset: true }), gracePeriodHours: z.number().min(0).max(24 * 30).default(0) });
 
-function checkScopes(user: UserRow, scopes: string[]): string {
-  const grantable = new Set<string>(grantableScopes(user));
+function checkScopes(app: App, principal: Principal, scopes: string[]): string {
+  const grantable = new Set<string>(roleScopes(app, principal.user, principal.meta));
   const bad = scopes.find((scope) => !grantable.has(scope));
   if (bad) throw new ApiError(400, 'invalid_api_key_scope', `You can’t give a key the ${bad} permission`);
   return JSON.stringify([...new Set(scopes)].sort());
@@ -343,7 +347,7 @@ export async function createApiKey(app: App, principal: Principal, input: z.outp
   requireKeyManagement(principal);
   const { db } = app;
   const { user } = principal;
-  const scopes = checkScopes(user, input.scopes);
+  const scopes = checkScopes(app, principal, input.scopes);
   const expiresAt = futureDate(input.expiresAt);
   const token = newApiKey();
   const keyHash = await hash(token);
@@ -366,7 +370,7 @@ export function updateApiKey(app: App, principal: Principal, id: string, input: 
   app.db.run(
     'UPDATE api_keys SET name = ?, description = ?, scopes = ? WHERE id = ?',
     input.name ?? row.name, input.description === undefined ? row.description : input.description,
-    input.scopes ? checkScopes(user, input.scopes) : row.scopes, id,
+    input.scopes ? checkScopes(app, principal, input.scopes) : row.scopes, id,
   );
   return apiKeyDto(apiKeyRow(app.db, user.id, id));
 }
@@ -409,5 +413,5 @@ export async function authenticateApiKey(app: App, key: string, meta: Meta): Pro
   if (now - (row.last_used_at ?? 0) > 5 * MINUTE) db.run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', now, row.id);
   const held = new Set<string>(JSON.parse(row.scopes) as string[]);
   // Permissions are re-checked against the user's current role, so demoting an admin also demotes their keys.
-  return { kind: 'api_key', user, scopes: new Set(grantableScopes(user).filter((scope) => held.has(scope))), meta };
+  return { kind: 'api_key', user, scopes: new Set(roleScopes(app, user, meta).filter((scope) => held.has(scope))), adminElsewhere: isAdminElsewhere(app, user, meta), meta };
 }

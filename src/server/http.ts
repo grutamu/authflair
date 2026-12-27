@@ -3,7 +3,7 @@ import { ZodError } from 'zod';
 import { requireScope, type App, type Principal } from './app.ts';
 import type { ListQuery } from './db.ts';
 import type { Scope } from '../shared/scopes.ts';
-import { authenticateApiKey, sessionScopes } from './services/access.ts';
+import { authenticateApiKey, isAdminElsewhere, sessionScopes } from './services/access.ts';
 import { validateSession } from './services/sessions.ts';
 import { getUserRow } from './services/users.ts';
 import { ApiError, forbidden, notSignedIn, OAuthError, rateLimitKey, type Meta } from './util.ts';
@@ -30,7 +30,7 @@ export async function sessionPrincipal(c: Ctx, app: App): Promise<Principal | un
   const session = token ? await validateSession(app.db, token) : undefined;
   const user = session && getUserRow(app.db, session.user_id);
   if (!session || !user || user.disabled) return undefined;
-  return { kind: 'session', user, session, scopes: sessionScopes(user), meta: c.var.meta };
+  return { kind: 'session', user, session, scopes: sessionScopes(app, user, c.var.meta), adminElsewhere: isAdminElsewhere(app, user, c.var.meta), meta: c.var.meta };
 }
 
 /** The caller, by API key or session cookie. Throws unless they hold the scope. */

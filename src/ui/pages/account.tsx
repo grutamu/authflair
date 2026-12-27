@@ -11,10 +11,10 @@ type AccessibleClient = ClientMeta & { lastUsedAt: string | null };
 export function AppsPage() {
   const [page, setPage] = useState(1);
   const { data, error } = useApi<Paginated<AccessibleClient>>(`/api/users/me/clients?pagination[limit]=60&pagination[page]=${page}`);
-  const { user } = useAppState();
+  const { canAdminister } = useAppState();
   if (!data) return <Loading error={error} />;
   if (!data.data.length) {
-    return <><h1>Apps</h1><p>There are no apps you can use yet.{user!.isAdmin && <> <Link href="/admin/apps">Add one</Link></>}</p></>;
+    return <><h1>Apps</h1><p>There are no apps you can use yet.{canAdminister && <> <Link href="/admin/apps">Add one</Link></>}</p></>;
   }
   return (
     <>
@@ -59,7 +59,7 @@ export function PictureEditor({ user, path, onChange }: { user: User; path: stri
 }
 
 export function AccountPage() {
-  const { user, config } = useAppState();
+  const { user, config, canAdminister } = useAppState();
   const editable = config.allowOwnAccountEdit === 'true' || user!.isAdmin;
   return (
     <>
@@ -75,8 +75,8 @@ export function AccountPage() {
             </div>
             <Field label="Display name" name="displayName" defaultValue={user!.displayName} maxLength={100} required />
           </fieldset>
-          <Field label="Username" name="username" defaultValue={user!.username} maxLength={50} required disabled={!user!.isAdmin} />
-          <Field label="Email" name="email" type="email" defaultValue={user!.email ?? ''} disabled={!user!.isAdmin} hint={user!.isAdmin ? undefined : 'Apps recognize you by your username and email, so only an admin can change them.'} />
+          <Field label="Username" name="username" defaultValue={user!.username} maxLength={50} required disabled={!canAdminister} />
+          <Field label="Email" name="email" type="email" defaultValue={user!.email ?? ''} disabled={!canAdminister} hint={canAdminister ? undefined : 'Apps recognize you by your username and email, so only an admin can change them.'} />
         </Form>
       </section>
       <Passkeys />
@@ -168,10 +168,10 @@ function ConnectedApps() {
 }
 
 function ApiKeys() {
-  const { user } = useAppState();
+  const { canAdminister } = useAppState();
   const { data, error, reload } = useApi<Paginated<ApiKey>>('/api/api-keys');
   const [created, setCreated] = useState<string>();
-  const scopes = [...ACCOUNT_SCOPES, ...(user!.isAdmin ? ADMIN_SCOPES : [])];
+  const scopes = [...ACCOUNT_SCOPES, ...(canAdminister ? ADMIN_SCOPES : [])];
   const inYear = new Date(Date.now() + 365 * 86400_000).toISOString().slice(0, 10);
   const tomorrow = new Date(Date.now() + 86400_000).toISOString().slice(0, 10);
   return (

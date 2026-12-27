@@ -40,6 +40,8 @@ export interface AppState {
   user: User | null;
   hasPasskey: boolean;
   setUp: boolean;
+  /** Admin permissions can be limited to certain networks. */
+  canAdminister: boolean;
   notice: string;
   config: Record<string, string>;
 }

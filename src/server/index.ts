@@ -6,7 +6,7 @@ import { errorResponse, newRouter, type Ctx } from './http.ts';
 import { handleMcp } from './mcp.ts';
 import { oidcRoutes } from './oidc/routes.ts';
 import { pruneAuditLogs } from './services/audit.ts';
-import { ApiError, HOUR, safeEqual } from './util.ts';
+import { ApiError, HOUR, rateLimitKey, safeEqual } from './util.ts';
 
 const CLIENT_HEADERS = { ip: 'x-authflair-ip', country: 'x-authflair-country', city: 'x-authflair-city' };
 
@@ -105,7 +105,7 @@ async function health(env: Env, server: Response): Promise<Response> {
   const page = script !== undefined && ((await asset(script)).headers.get('content-type') ?? '').includes('javascript');
   const checks: Record<string, boolean> = server.ok ? { ...((await server.json()) as Record<string, boolean>), interface: page } : { server: false };
   const healthy = Object.values(checks).every(Boolean);
-  return Response.json({ healthy, version: env.VERSION_ID ?? 'dev', checks }, { status: healthy ? 200 : 503, headers: { 'cache-control': 'no-store' } });
+  return Response.json({ healthy, version: env.VERSION_ID ?? 'dev', adminLimited: !!env.ADMIN_NETWORKS, checks }, { status: healthy ? 200 : 503, headers: { 'cache-control': 'no-store' } });
 }
 
 export default {
@@ -127,6 +127,11 @@ export default {
       headers.set(CLIENT_HEADERS.ip, encodeURIComponent(request.headers.get('cf-connecting-ip') ?? ''));
       headers.set(CLIENT_HEADERS.country, encodeURIComponent(cf?.country ?? ''));
       headers.set(CLIENT_HEADERS.city, encodeURIComponent(cf?.city ?? ''));
+      // The Durable Object handles one request after the other, so a flood from one network has to stop here.
+      const allowed = await env.REQUESTS?.limit({ key: rateLimitKey(request.headers.get('cf-connecting-ip') ?? '') });
+      if (allowed && !allowed.success) {
+        return Response.json({ title: 'Too Many Requests', status: 429, detail: 'Too many requests. Wait a minute and try again.', code: 'rate_limited' }, { status: 429, headers: { 'retry-after': '60' } });
+      }
       const body = request.body ? await readBody(request, bodyLimit(request, url.pathname, env)) : null;
       if (body === undefined) return Response.json({ title: 'Payload Too Large', status: 413, detail: 'The request is too large', code: 'invalid_request_body' }, { status: 413 });
       headers.delete('content-length');
