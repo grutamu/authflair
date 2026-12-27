@@ -56,7 +56,6 @@ interface ImageUpload {
 async function uploadImages(app: App, uploads: ImageUpload[], warnings: string[]): Promise<void> {
   if (uploads.length === 0) return;
 
-  const completed: { save: (type: string) => void; type: string }[] = [];
   const uploadWarnings: (string | undefined)[] = new Array(uploads.length);
   let next = 0;
   let failed = false;
@@ -75,7 +74,8 @@ async function uploadImages(app: App, uploads: ImageUpload[], warnings: string[]
           continue;
         }
         await app.env.IMAGES.put(upload.key, bytes);
-        completed.push({ save: upload.save, type });
+        // Right away and not after the last upload, so a change someone makes in the meantime is not overwritten.
+        upload.save(type);
       } catch (error) {
         if (!failed) {
           failed = true;
@@ -87,11 +87,6 @@ async function uploadImages(app: App, uploads: ImageUpload[], warnings: string[]
   };
 
   await Promise.all(Array.from({ length: Math.min(IMAGE_UPLOAD_CONCURRENCY, uploads.length) }, () => worker()));
-  if (completed.length > 0) {
-    app.db.tx(() => {
-      for (const item of completed) item.save(item.type);
-    });
-  }
   if (failed) throw firstError;
   for (const warning of uploadWarnings) {
     if (warning) warnings.push(warning);

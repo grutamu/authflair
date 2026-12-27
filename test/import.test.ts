@@ -238,6 +238,31 @@ describe('Pocket ID import', () => {
     ]);
   });
 
+  it('keeps a picture or logo that someone changes while other images are still uploading', async () => {
+    await reset();
+    const { data } = await convertExport(structuredClone(exported) as never);
+    data.users.find((user: { id: string }) => user.id === TIM)!.picture = base64(pngBytes('imported'));
+    const nextcloud = data.clients.find((client) => client.id === NEXTCLOUD)!;
+    nextcloud.logo = base64(pngBytes('imported'));
+    nextcloud.darkLogo = base64(pngBytes('slow'));
+
+    await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), async (instance) => {
+      const { app } = instance as unknown as { app: App };
+      const wrapped = wrapAppImages(app, async (key, bytes) => {
+        if (key !== `client/${NEXTCLOUD}/dark`) return app.env.IMAGES.put(key, bytes);
+        // The other uploads finish first. Then the picture is replaced and the logo is deleted, as the image routes do it.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        app.db.run(`UPDATE users SET picture_type = 'image/jpeg', picture_version = picture_version + 1 WHERE id = ?`, TIM);
+        app.db.run('UPDATE clients SET logo_type = NULL, logo_version = logo_version + 1 WHERE id = ?', NEXTCLOUD);
+        return app.env.IMAGES.put(key, bytes);
+      });
+      await importData(wrapped, META, data);
+    });
+
+    expect(await sql(`SELECT picture_type FROM users WHERE id = '${TIM}'`)).toEqual([{ picture_type: 'image/jpeg' }]);
+    expect(await sql(`SELECT logo_type, dark_logo_type FROM clients WHERE id = '${NEXTCLOUD}'`)).toEqual([{ logo_type: null, dark_logo_type: 'image/png' }]);
+  });
+
   it('does not set DB image types for failed or unstarted R2 uploads', async () => {
     await reset();
     const { data } = await convertExport(structuredClone(exported) as never);
