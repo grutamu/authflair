@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { confirm, requireSudo, type App, type Principal } from '../app.ts';
-import { likePattern, paginate, type DB, type ListQuery, type SqlValue } from '../db.ts';
+import { likePattern, paginate, paginateBatch, queryIn, type DB, type ListQuery, type SqlValue } from '../db.ts';
 import { validateCallbackPattern } from '../oidc/redirect.ts';
 import { ApiError, hash, invalid, iso, isoOrNull, notFound, randomToken } from '../util.ts';
 import { audit } from './audit.ts';
-import { groupMinimalDto, type GroupRow } from './groups.ts';
+import { loadGroupDetails, type GroupMinimalDto, type GroupRow } from './groups.ts';
 
 export interface ClientRow {
   id: string;
@@ -91,19 +91,19 @@ export const clientMetaDto = (row: ClientRow) => ({
 });
 export type ClientMetaDto = ReturnType<typeof clientMetaDto>;
 
-const secretDto = (row: SecretRow) => ({
+const secretDto = (row: SecretRow, now = Date.now()) => ({
   id: row.id,
   prefix: row.prefix,
   createdAt: iso(row.created_at),
   expiresAt: isoOrNull(row.expires_at),
-  isActive: row.expires_at === null || row.expires_at > Date.now(),
+  isActive: row.expires_at === null || row.expires_at > now,
 });
 export type ClientSecretDto = ReturnType<typeof secretDto>;
 
 const allowedGroups = (db: DB, clientId: string) =>
   db.all<GroupRow>('SELECT g.* FROM groups g JOIN client_groups c ON c.group_id = g.id WHERE c.client_id = ? ORDER BY g.name', clientId);
 
-function clientDto(db: DB, row: ClientRow) {
+function formatClient(row: ClientRow, secrets: ClientSecretDto[], allowedUserGroups: GroupMinimalDto[]) {
   return {
     ...clientMetaDto(row),
     notes: row.notes,
@@ -117,17 +117,66 @@ function clientDto(db: DB, row: ClientRow) {
     skipConsent: !!row.skip_consent,
     deviceCodeEnabled: !!row.device_code_enabled,
     tokenSigningAlg: '',
-    credentials: { secrets: listSecrets(db, row.id) },
+    credentials: { secrets },
     isGroupRestricted: !!row.is_group_restricted,
     accessTokenDurationMinutes: row.access_token_minutes,
     refreshTokenDurationMinutes: row.refresh_token_minutes,
     claimMappingPolicyId: '',
     disabled: !!row.disabled,
     createdAt: iso(row.created_at),
-    allowedUserGroups: allowedGroups(db, row.id).map((group) => groupMinimalDto(db, group)),
+    allowedUserGroups,
   };
 }
+
+function clientDto(db: DB, row: ClientRow) {
+  const groups = allowedGroups(db, row.id);
+  const toGroup = loadGroupDetails(db, groups.map((group) => group.id));
+  return formatClient(row, listSecrets(db, row.id), groups.map(toGroup));
+}
 export type ClientDto = ReturnType<typeof clientDto>;
+
+function clientDtos(db: DB, rows: ClientRow[]): ClientDto[] {
+  if (rows.length === 0) return [];
+  const clientIds = rows.map((row) => row.id);
+  const now = Date.now();
+  const secretsByClient = new Map<string, ClientSecretDto[]>();
+  for (const row of queryIn<SecretRow>(
+    db,
+    clientIds,
+    (placeholders) => `SELECT * FROM client_secrets WHERE client_id IN (${placeholders}) ORDER BY created_at DESC`,
+  )) {
+    let list = secretsByClient.get(row.client_id);
+    if (!list) {
+      list = [];
+      secretsByClient.set(row.client_id, list);
+    }
+    list.push(secretDto(row, now));
+  }
+  const groupsByClient = new Map<string, GroupRow[]>();
+  const allGroupIds = new Set<string>();
+  for (const { allowed_client_id, ...group } of queryIn<GroupRow & { allowed_client_id: string }>(
+    db,
+    clientIds,
+    (placeholders) =>
+      `SELECT c.client_id AS allowed_client_id, g.* FROM groups g JOIN client_groups c ON c.group_id = g.id WHERE c.client_id IN (${placeholders}) ORDER BY g.name`,
+  )) {
+    allGroupIds.add(group.id);
+    let list = groupsByClient.get(allowed_client_id);
+    if (!list) {
+      list = [];
+      groupsByClient.set(allowed_client_id, list);
+    }
+    list.push(group);
+  }
+  const toGroup = loadGroupDetails(db, allGroupIds);
+  return rows.map((row) =>
+    formatClient(
+      row,
+      secretsByClient.get(row.id) ?? [],
+      (groupsByClient.get(row.id) ?? []).map(toGroup),
+    ),
+  );
+}
 
 export function getClient(db: DB, id: string): ClientDto {
   const row = getClientRow(db, id);
@@ -142,10 +191,10 @@ export function listClients(db: DB, query: ListQuery) {
     from += ` WHERE name LIKE ? ESCAPE '\\'`;
     params.push(likePattern(query.search));
   }
-  return paginate<ClientRow, ClientDto>(
+  return paginateBatch<ClientRow, ClientDto>(
     db, from, params, query,
     { name: 'name COLLATE NOCASE', createdAt: 'created_at', disabled: 'disabled', isGroupRestricted: 'is_group_restricted', pkceEnabled: 'pkce_enabled' },
-    'name COLLATE NOCASE', (row) => clientDto(db, row),
+    'name COLLATE NOCASE', (rows) => clientDtos(db, rows),
   );
 }
 
@@ -255,7 +304,10 @@ export function insertSecret(db: DB, row: SecretRow): void {
 export const secretRows = (db: DB, clientId: string) =>
   db.all<SecretRow>('SELECT * FROM client_secrets WHERE client_id = ? ORDER BY created_at DESC', clientId);
 
-export const listSecrets = (db: DB, clientId: string) => secretRows(db, clientId).map(secretDto);
+export const listSecrets = (db: DB, clientId: string) => {
+  const now = Date.now();
+  return secretRows(db, clientId).map((row) => secretDto(row, now));
+};
 
 export const createSecretSchema = z.object({
   secret: z.string().min(16).max(255).regex(/^[\x21-\x7e]+$/).optional(),

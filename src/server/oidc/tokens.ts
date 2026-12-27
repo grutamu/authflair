@@ -168,7 +168,7 @@ async function refresh(app: App, client: ClientRow, form: Map<string, string>, m
     const grant = token && db.get<GrantRow>('SELECT * FROM grants WHERE id = ?', token.grant_id);
     if (!token || !grant || grant.client_id !== client.id || token.expires_at <= Date.now()) return { ok: false, error: bad() };
     // A retry is only plausible while nothing that came out of the first attempt has been used.
-    const continued = db.get('SELECT 1 FROM refresh_tokens WHERE parent_hash = ? AND rotated_at IS NOT NULL', tokenHash) !== undefined;
+    const continued = db.get('SELECT 1 FROM refresh_tokens WHERE parent_hash = ? AND rotated_at IS NOT NULL LIMIT 1', tokenHash) !== undefined;
     if (token.rotated_at !== null && (continued || Date.now() > token.rotated_at + REFRESH_GRACE)) {
       db.run('DELETE FROM grants WHERE id = ?', grant.id);
       audit(db, 'TOKEN_REUSE_DETECTED', meta, getUserRow(db, grant.user_id) ?? null, { clientID: client.id, clientName: client.name });

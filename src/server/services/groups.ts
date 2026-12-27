@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { requireAdminAccess, requireScope, requireSudo, type App, type Principal } from '../app.ts';
-import { likePattern, paginate, type DB, type ListQuery, type SqlValue } from '../db.ts';
+import { likePattern, paginateBatch, queryIn, type DB, type ListQuery, type SqlValue } from '../db.ts';
 import { inUse, invalid, iso, notFound } from '../util.ts';
 import { audit } from './audit.ts';
 import { clientMetaDto, type ClientRow } from './clients.ts';
-import { getClaims, getUserRow, protectAdmin, userSummary, type UserRow } from './users.ts';
+import { getClaims, getClaimsMap, getUserRow, protectAdmin, userSummary, type ClaimDto, type UserRow } from './users.ts';
 
 export interface GroupRow {
   id: string;
@@ -24,16 +24,41 @@ export const updateGroupSchema = createGroupSchema.partial();
 
 export const getGroupRow = (db: DB, id: string) => db.get<GroupRow>('SELECT * FROM groups WHERE id = ?', id);
 
-export const groupMinimalDto = (db: DB, row: GroupRow) => ({
+const formatGroupMinimal = (row: GroupRow, customClaims: ClaimDto[], userCount: number) => ({
   id: row.id,
   friendlyName: row.friendly_name,
   name: row.name,
-  customClaims: getClaims(db, 'group', row.id),
-  userCount: db.get<{ n: number }>('SELECT COUNT(*) AS n FROM group_members WHERE group_id = ?', row.id)!.n,
+  customClaims,
+  userCount,
   ldapId: null,
   createdAt: iso(row.created_at),
 });
+
+export const groupMinimalDto = (db: DB, row: GroupRow) =>
+  formatGroupMinimal(
+    row,
+    getClaims(db, 'group', row.id),
+    db.get<{ n: number }>('SELECT COUNT(*) AS n FROM group_members WHERE group_id = ?', row.id)!.n,
+  );
 export type GroupMinimalDto = ReturnType<typeof groupMinimalDto>;
+
+export function loadGroupDetails(db: DB, groupIds: Iterable<string>): (row: GroupRow) => GroupMinimalDto {
+  const ids = [...new Set(groupIds)];
+  const claimsByGroup = getClaimsMap(db, 'group', ids);
+  const countsByGroup = new Map(
+    queryIn<{ group_id: string; n: number }>(
+      db,
+      ids,
+      (placeholders) => `SELECT group_id, COUNT(*) AS n FROM group_members WHERE group_id IN (${placeholders}) GROUP BY group_id`,
+    ).map((row) => [row.group_id, row.n]),
+  );
+  return (row) =>
+    formatGroupMinimal(
+      row,
+      (claimsByGroup.get(row.id) ?? []).map((claim) => ({ ...claim })),
+      countsByGroup.get(row.id) ?? 0,
+    );
+}
 
 export function getGroup(db: DB, id: string) {
   const row = getGroupRow(db, id);
@@ -58,16 +83,19 @@ export function listGroups(db: DB, query: ListQuery) {
     from += ` WHERE (name || ' ' || friendly_name) LIKE ? ESCAPE '\\'`;
     params.push(likePattern(query.search));
   }
-  return paginate<GroupRow, GroupMinimalDto>(
+  return paginateBatch<GroupRow, GroupMinimalDto>(
     db, from, params, query, { name: 'name', friendlyName: 'friendly_name', createdAt: 'created_at' }, 'friendly_name COLLATE NOCASE',
-    (row) => groupMinimalDto(db, row),
+    (rows) => {
+      const toDto = loadGroupDetails(db, rows.map((row) => row.id));
+      return rows.map(toDto);
+    },
   );
 }
 
 /** What apps learn about a group's members changes with it, so a group with admins in it takes the permission to act on admins. */
 function protectAdminsIn(db: DB, principal: Principal, groupId: string): void {
   requireSudo(principal);
-  if (db.get('SELECT 1 FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? AND u.is_admin = 1', groupId)) requireAdminAccess(principal);
+  if (db.get('SELECT 1 FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? AND u.is_admin = 1 LIMIT 1', groupId)) requireAdminAccess(principal);
 }
 
 export function createGroup(app: App, principal: Principal, input: z.output<typeof createGroupSchema>): GroupDto {

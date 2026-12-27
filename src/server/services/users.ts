@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { requireAdminAccess, requireScope, requireSudo, type App, type Principal } from '../app.ts';
-import { likePattern, paginate, type DB, type ListQuery, type SqlValue } from '../db.ts';
+import { likePattern, paginateBatch, queryIn, type DB, type ListQuery, type SqlValue } from '../db.ts';
 import { forbidden, inUse, invalid, iso, notFound } from '../util.ts';
 import { audit } from './audit.ts';
 import { configFlag } from './config.ts';
-import { groupMinimalDto, type GroupRow } from './groups.ts';
+import { loadGroupDetails, type GroupMinimalDto, type GroupRow } from './groups.ts';
 import { cutOffUser } from './sessions.ts';
 
 export interface UserRow {
@@ -53,8 +53,29 @@ export const fullName = (user: UserRow) => `${user.first_name} ${user.last_name}
 export const userGroups = (db: DB, userId: string) =>
   db.all<GroupRow>('SELECT g.* FROM groups g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = ? ORDER BY g.name', userId);
 
+export type ClaimDto = { key: string; value: string };
+
 export const getClaims = (db: DB, type: 'user' | 'group', id: string) =>
-  db.all<{ key: string; value: string }>('SELECT key, value FROM custom_claims WHERE owner_type = ? AND owner_id = ? ORDER BY key', type, id);
+  db.all<ClaimDto>('SELECT key, value FROM custom_claims WHERE owner_type = ? AND owner_id = ? ORDER BY key', type, id);
+
+export function getClaimsMap(db: DB, type: 'user' | 'group', ownerIds: Iterable<string>): Map<string, ClaimDto[]> {
+  const rows = queryIn<{ owner_id: string; key: string; value: string }>(
+    db,
+    ownerIds,
+    (placeholders) => `SELECT owner_id, key, value FROM custom_claims WHERE owner_type = ? AND owner_id IN (${placeholders}) ORDER BY key`,
+    [type],
+  );
+  const byOwner = new Map<string, ClaimDto[]>();
+  for (const row of rows) {
+    let list = byOwner.get(row.owner_id);
+    if (!list) {
+      list = [];
+      byOwner.set(row.owner_id, list);
+    }
+    list.push({ key: row.key, value: row.value });
+  }
+  return byOwner;
+}
 
 export function userSummary(row: UserRow) {
   return {
@@ -72,18 +93,55 @@ export function userSummary(row: UserRow) {
   };
 }
 
-export function userDto(db: DB, row: UserRow) {
+function formatUser(row: UserRow, customClaims: ClaimDto[], groups: GroupMinimalDto[]) {
   return {
     ...userSummary(row),
     emailVerificationDeadline: null,
     emailUnconfirmed: !!row.email_unconfirmed,
     createdAt: iso(row.created_at),
     pictureVersion: row.picture_version,
-    customClaims: getClaims(db, 'user', row.id),
-    userGroups: userGroups(db, row.id).map((group) => groupMinimalDto(db, group)),
+    customClaims,
+    userGroups: groups,
   };
 }
+
+export function userDto(db: DB, row: UserRow) {
+  const groups = userGroups(db, row.id);
+  const toGroup = loadGroupDetails(db, groups.map((group) => group.id));
+  return formatUser(row, getClaims(db, 'user', row.id), groups.map(toGroup));
+}
 export type UserDto = ReturnType<typeof userDto>;
+
+function userDtos(db: DB, rows: UserRow[]): UserDto[] {
+  if (rows.length === 0) return [];
+  const userIds = rows.map((row) => row.id);
+  const claimsByUser = getClaimsMap(db, 'user', userIds);
+  const membershipRows = queryIn<GroupRow & { member_user_id: string }>(
+    db,
+    userIds,
+    (placeholders) =>
+      `SELECT m.user_id AS member_user_id, g.* FROM groups g JOIN group_members m ON m.group_id = g.id WHERE m.user_id IN (${placeholders}) ORDER BY g.name`,
+  );
+  const groupsByUser = new Map<string, GroupRow[]>();
+  const allGroupIds = new Set<string>();
+  for (const { member_user_id, ...group } of membershipRows) {
+    allGroupIds.add(group.id);
+    let list = groupsByUser.get(member_user_id);
+    if (!list) {
+      list = [];
+      groupsByUser.set(member_user_id, list);
+    }
+    list.push(group);
+  }
+  const toGroup = loadGroupDetails(db, allGroupIds);
+  return rows.map((row) =>
+    formatUser(
+      row,
+      claimsByUser.get(row.id) ?? [],
+      (groupsByUser.get(row.id) ?? []).map(toGroup),
+    ),
+  );
+}
 
 export function getUser(db: DB, id: string): UserDto {
   const row = getUserRow(db, id);
@@ -98,16 +156,16 @@ export function listUsers(db: DB, query: ListQuery) {
     from += ` WHERE (username || ' ' || COALESCE(email, '') || ' ' || first_name || ' ' || last_name || ' ' || display_name) LIKE ? ESCAPE '\\'`;
     params.push(likePattern(query.search));
   }
-  return paginate<UserRow, UserDto>(
+  return paginateBatch<UserRow, UserDto>(
     db, from, params, query,
     { username: 'username', email: 'email', firstName: 'first_name', lastName: 'last_name', displayName: 'display_name', isAdmin: 'is_admin', disabled: 'disabled', createdAt: 'created_at' },
-    'username', (row) => userDto(db, row),
+    'username', (rows) => userDtos(db, rows),
   );
 }
 
 /** Apps match accounts by either one, so nobody may use what identifies someone else as a username or as an email. */
 function assertUnique(db: DB, id: string, row: { username: string; email: string | null }): void {
-  const taken = (name: string) => db.get('SELECT 1 FROM users WHERE (username = ?1 OR email = ?1) AND id <> ?2', name, id);
+  const taken = (name: string) => db.get('SELECT 1 FROM users WHERE (username = ?1 OR email = ?1) AND id <> ?2 LIMIT 1', name, id);
   if (taken(row.username)) throw inUse('Username');
   if (row.email && taken(row.email)) throw inUse('Email');
 }
@@ -177,7 +235,7 @@ export function protectAdmin(principal: Principal, target: UserRow): void {
 
 function assertNotLastAdmin(db: DB, user: UserRow): void {
   if (!user.is_admin || user.disabled) return;
-  if (!db.get('SELECT 1 FROM users WHERE is_admin = 1 AND disabled = 0 AND id <> ?', user.id)) {
+  if (!db.get('SELECT 1 FROM users WHERE is_admin = 1 AND disabled = 0 AND id <> ? LIMIT 1', user.id)) {
     throw forbidden('This is the only active admin. Make someone else an admin first.');
   }
 }

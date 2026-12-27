@@ -28,10 +28,11 @@ export function getConfig(db: DB, key: ConfigKey): string {
 export const configFlag = (db: DB, key: ConfigKey) => getConfig(db, key) === 'true';
 
 export function listConfig(db: DB, includePrivate: boolean) {
+  const stored = new Map(db.all<{ key: string; value: string }>('SELECT key, value FROM config').map((row) => [row.key, row.value]));
   return CONFIG_KEYS.filter((key) => includePrivate || definitions[key].public).map((key) => ({
     key,
     type: 'string',
-    value: getConfig(db, key),
+    value: stored.get(key) ?? definitions[key].default,
     ...(includePrivate ? { isPublic: definitions[key].public } : {}),
   }));
 }

@@ -287,7 +287,13 @@ export class DB {
   }
 
   get<T = Record<string, SqlValue>>(query: string, ...params: SqlValue[]): T | undefined {
-    return this.all<T>(query, ...params)[0];
+    const cursor = this.storage.sql.exec(query, ...params);
+    try {
+      const first = cursor.next();
+      return first.done ? undefined : (first.value as T);
+    } finally {
+      cursor.close?.();
+    }
   }
 
   run(query: string, ...params: SqlValue[]): void {
@@ -328,7 +334,52 @@ export interface Page<T> {
   pagination: { totalPages: number; totalItems: number; currentPage: number; itemsPerPage: number };
 }
 
+/** Cloudflare Durable Object SQLite allows at most 100 bound parameters per query. */
+export const SQL_CHUNK_SIZE = 90;
+
+/** Runs a query with an `IN (...)` clause in chunks, skipping SQL altogether when `values` is empty. */
+export function queryIn<T>(
+  db: DB,
+  values: Iterable<SqlValue>,
+  build: (placeholders: string) => string,
+  prefixParams: SqlValue[] = [],
+  suffixParams: SqlValue[] = [],
+): T[] {
+  const unique = [...new Set(values)];
+  if (unique.length === 0) return [];
+  const maxChunk = Math.max(1, SQL_CHUNK_SIZE - prefixParams.length - suffixParams.length);
+  const rows: T[] = [];
+  for (let i = 0; i < unique.length; i += maxChunk) {
+    const chunk = unique.slice(i, i + maxChunk);
+    const placeholders = chunk.map(() => '?').join(', ');
+    rows.push(...db.all<T>(build(placeholders), ...prefixParams, ...chunk, ...suffixParams));
+  }
+  return rows;
+}
+
 /** `sortable` maps API column names to SQL, so no caller-supplied text ever reaches the query. */
+export function paginateBatch<R, T>(
+  db: DB,
+  from: string,
+  params: SqlValue[],
+  query: ListQuery,
+  sortable: Record<string, string>,
+  defaultSort: string,
+  mapAll: (rows: R[]) => T[],
+  select = '*',
+): Page<T> {
+  const limit = Math.min(Math.max(Math.trunc(query.limit || 20), 1), 100);
+  const totalItems = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${from}`, ...params)!.n;
+  const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+  const page = Math.min(Math.max(Math.trunc(query.page || 1), 1), totalPages);
+  const column = query.sortColumn && Object.hasOwn(sortable, query.sortColumn) ? sortable[query.sortColumn] : undefined;
+  const order = column ? `${column} ${query.sortDirection === 'desc' ? 'DESC' : 'ASC'}` : defaultSort;
+  const rows = totalItems === 0
+    ? []
+    : db.all<R>(`SELECT ${select} FROM ${from} ORDER BY ${order} LIMIT ? OFFSET ?`, ...params, limit, (page - 1) * limit);
+  return { data: mapAll(rows), pagination: { totalPages, totalItems, currentPage: page, itemsPerPage: limit } };
+}
+
 export function paginate<R, T>(
   db: DB,
   from: string,
@@ -339,14 +390,7 @@ export function paginate<R, T>(
   map: (row: R) => T,
   select = '*',
 ): Page<T> {
-  const limit = Math.min(Math.max(Math.trunc(query.limit || 20), 1), 100);
-  const totalItems = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${from}`, ...params)!.n;
-  const totalPages = Math.max(1, Math.ceil(totalItems / limit));
-  const page = Math.min(Math.max(Math.trunc(query.page || 1), 1), totalPages);
-  const column = query.sortColumn && Object.hasOwn(sortable, query.sortColumn) ? sortable[query.sortColumn] : undefined;
-  const order = column ? `${column} ${query.sortDirection === 'desc' ? 'DESC' : 'ASC'}` : defaultSort;
-  const rows = db.all<R>(`SELECT ${select} FROM ${from} ORDER BY ${order} LIMIT ? OFFSET ?`, ...params, limit, (page - 1) * limit);
-  return { data: rows.map(map), pagination: { totalPages, totalItems, currentPage: page, itemsPerPage: limit } };
+  return paginateBatch<R, T>(db, from, params, query, sortable, defaultSort, (rows) => rows.map(map), select);
 }
 
 export const likePattern = (search: string) => `%${search.replace(/[\\%_]/g, '\\$&')}%`;

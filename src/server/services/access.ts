@@ -1,7 +1,7 @@
 /** Ways to get in without a passkey: login codes, signup links, signing in from another device, first setup, and API keys. */
 import { z } from 'zod';
 import { confirm, requireAdminAccess, requireScope, requireSudo, type App, type Principal } from '../app.ts';
-import type { DB } from '../db.ts';
+import { queryIn, type DB } from '../db.ts';
 import { ACCOUNT_SCOPES, ADMIN_SCOPES, SESSION_SCOPES, type Scope } from '../../shared/scopes.ts';
 import {
   ApiError, DAY, deviceName, forbidden, formatCode, hash, HOUR, invalid, iso, isoOrNull, MINUTE, normalizeCode, notFound, randomCode,
@@ -9,7 +9,7 @@ import {
 } from '../util.ts';
 import { audit } from './audit.ts';
 import { configFlag, getConfig } from './config.ts';
-import { groupMinimalDto, type GroupRow } from './groups.ts';
+import { loadGroupDetails, type GroupMinimalDto, type GroupRow } from './groups.ts';
 import { createSession, isSessionActive } from './sessions.ts';
 import { assertFreeToChoose, createUserSchema, getUserRow, insertUser, profileSchema, username, type UserRow } from './users.ts';
 
@@ -74,7 +74,7 @@ export async function assertSetupToken(app: App, token: string | undefined, meta
   if (!token || !safeEqual(await hash(token), await hash(expected))) throw new ApiError(401, 'invalid_token', 'The setup token is not correct');
 }
 
-export const isSetUp = (db: DB) => db.get('SELECT 1 FROM users') !== undefined;
+export const isSetUp = (db: DB) => db.get('SELECT 1 FROM users LIMIT 1') !== undefined;
 
 export async function setUpFirstAdmin(app: App, meta: Meta, input: unknown) {
   const { setupToken, ...profile } = z.object({ setupToken: z.string() }).and(createUserSchema).parse(input);
@@ -114,19 +114,42 @@ interface SignupTokenRow {
   created_at: number;
 }
 
-const signupTokenDto = (db: DB, row: SignupTokenRow) => ({
+const formatSignupToken = (row: SignupTokenRow, userGroups: GroupMinimalDto[]) => ({
   id: row.id,
   prefix: row.prefix,
   expiresAt: iso(row.expires_at),
   usageLimit: row.usage_limit,
   usageCount: row.usage_count,
-  userGroups: (JSON.parse(row.group_ids) as string[])
-    .map((id) => db.get<GroupRow>('SELECT * FROM groups WHERE id = ?', id))
-    .filter((group) => group !== undefined)
-    .map((group) => groupMinimalDto(db, group)),
+  userGroups,
   createdAt: iso(row.created_at),
 });
-export type SignupTokenDto = ReturnType<typeof signupTokenDto>;
+export type SignupTokenDto = ReturnType<typeof formatSignupToken>;
+
+function signupTokenDtos(db: DB, rows: SignupTokenRow[]): SignupTokenDto[] {
+  if (rows.length === 0) return [];
+  const parsed = rows.map((row) => ({ row, groupIds: JSON.parse(row.group_ids) as string[] }));
+  const allGroupIds = new Set<string>();
+  for (const { groupIds } of parsed) {
+    for (const id of groupIds) allGroupIds.add(id);
+  }
+  if (allGroupIds.size === 0) return parsed.map(({ row }) => formatSignupToken(row, []));
+  const groupRows = queryIn<GroupRow>(
+    db,
+    allGroupIds,
+    (placeholders) => `SELECT * FROM groups WHERE id IN (${placeholders})`,
+  );
+  const groupsById = new Map(groupRows.map((group) => [group.id, group]));
+  const toGroup = loadGroupDetails(db, groupsById.keys());
+  return parsed.map(({ row, groupIds }) =>
+    formatSignupToken(
+      row,
+      groupIds
+        .map((id) => groupsById.get(id))
+        .filter((group): group is GroupRow => group !== undefined)
+        .map(toGroup),
+    ),
+  );
+}
 
 export const createSignupTokenSchema = z.object({
   ttl: ttlSchema,
@@ -135,7 +158,7 @@ export const createSignupTokenSchema = z.object({
 });
 
 export const listSignupTokens = (db: DB) =>
-  db.all<SignupTokenRow>('SELECT * FROM signup_tokens ORDER BY created_at DESC').map((row) => signupTokenDto(db, row));
+  signupTokenDtos(db, db.all<SignupTokenRow>('SELECT * FROM signup_tokens ORDER BY created_at DESC'));
 
 export async function createSignupToken(app: App, principal: Principal, input: z.output<typeof createSignupTokenSchema>) {
   requireSudo(principal);
@@ -152,7 +175,7 @@ export async function createSignupToken(app: App, principal: Principal, input: z
     'INSERT INTO signup_tokens (id, token_hash, prefix, usage_limit, group_ids, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     id, tokenHash, token.slice(0, 4), input.usageLimit, JSON.stringify(input.userGroupIds), now + input.ttl, now,
   );
-  return { ...signupTokenDto(db, db.get<SignupTokenRow>('SELECT * FROM signup_tokens WHERE id = ?', id)!), token, url: `${app.issuer}/signup/${token}` };
+  return { ...signupTokenDtos(db, [db.get<SignupTokenRow>('SELECT * FROM signup_tokens WHERE id = ?', id)!])[0]!, token, url: `${app.issuer}/signup/${token}` };
 }
 
 export function deleteSignupToken(db: DB, id: string): void {
