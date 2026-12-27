@@ -19,7 +19,6 @@
     "@fontsource-variable/bricolage-grotesque": "^6.0.0",
     "@fontsource-variable/figtree": "^6.0.0",
     "@playwright/test": "^1.66.1",
-    "@preact/preset-vite": "^2.10.6",
     "fflate": "^0.8.4",
     "openid-client": "^6.9.1",
     "qrcode-generator": "^2.0.4",

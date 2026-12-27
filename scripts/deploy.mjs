@@ -32,6 +32,8 @@ if (route !== undefined && !route.startsWith('/')) {
 }
 const dryRun = values['dry-run'];
 const bucket = `${name}-images`;
+const version = spawnSync('git', ['rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8' }).stdout.trim() || 'unknown';
+const notice = 'This is the test site. Nothing here affects your real accounts.';
 
 function run(args, { capture = false, allowFailure = false } = {}) {
   const result = spawnSync('npx', args, { stdio: capture ? ['inherit', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8' });
@@ -73,7 +75,7 @@ if (!dryRun && !update) {
   }
 }
 
-run(['wrangler', 'deploy', ...base, ...(update ? [] : route ? ['--route', `${hostname}${route}`] : ['--domain', hostname]), '--var', `APP_URL:https://${hostname}`, ...secretArgs, ...(dryRun ? ['--dry-run'] : [])]);
+run(['wrangler', 'deploy', ...base, ...(update ? [] : route ? ['--route', `${hostname}${route}`] : ['--domain', hostname]), '--var', `APP_URL:https://${hostname}`, '--var', `VERSION_ID:${version}`, ...(name.endsWith('-test') ? ['--var', `NOTICE:${notice}`] : []), ...secretArgs, ...(dryRun ? ['--dry-run'] : [])]);
 
 if (secretArgs.length) {
   console.log(`\nDeployed to https://${hostname}. The new certificate can take a few minutes.`);

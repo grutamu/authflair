@@ -48,14 +48,14 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Check the test instance
-        run: node scripts/smoke.mjs "https://$TEST_HOST"
+        run: node scripts/smoke.mjs "https://$TEST_HOST" "${GITHUB_SHA::12}"
       - name: Deploy to the live instance
         id: live
         run: npm run deploy -- "$LIVE_HOST" --name authflair --update --prebuilt
         env: *cloudflare
       - name: Check the live instance
         id: smoke
-        run: node scripts/smoke.mjs "https://$LIVE_HOST" --restricted || { code=$?; echo "code=$code" >> "$GITHUB_OUTPUT"; exit $code; }
+        run: node scripts/smoke.mjs "https://$LIVE_HOST" "${GITHUB_SHA::12}" --restricted || { code=$?; echo "code=$code" >> "$GITHUB_OUTPUT"; exit $code; }
       - name: Roll the live instance back
         if: failure() && steps.live.outcome == 'success' && steps.smoke.outputs.code == '1'
         run: npx wrangler rollback --name authflair --yes --message "The health check failed for ${GITHUB_SHA::7}"

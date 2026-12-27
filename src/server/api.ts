@@ -73,6 +73,7 @@ export function apiRoutes(app: App) {
       user: principal ? users.userDto(db, principal.user) : null,
       hasPasskey: principal ? passkeys.listPasskeys(db, principal.user.id).length > 0 : false,
       setUp: access.isSetUp(db),
+      notice: app.env.NOTICE ?? '',
       config: Object.fromEntries(listConfig(db, false).map(({ key, value }) => [key, value])),
     });
   });

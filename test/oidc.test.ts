@@ -1,4 +1,4 @@
-import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -22,6 +22,16 @@ describe('discovery', () => {
       issuer: ORIGIN, authorization_endpoint: `${ORIGIN}/authorize`, token_endpoint: `${ORIGIN}/api/oidc/token`,
       userinfo_endpoint: `${ORIGIN}/api/oidc/userinfo`, jwks_uri: `${ORIGIN}/.well-known/jwks.json`, end_session_endpoint: `${ORIGIN}/api/oidc/end-session`,
     });
+  });
+  it('tests itself', async () => {
+    const response = await admin.browser.fetch('/.well-known/authflair-health');
+    const body = (await response.json()) as { checks: Record<string, boolean> };
+    expect(body.checks).toMatchObject({ storage: true, signing: true, passkeys: true });
+    await sql(`UPDATE signing_keys SET private_jwk = 'AAAA'`);
+    await evictDurableObject(stub());
+    const broken = await admin.browser.fetch('/.well-known/authflair-health');
+    expect(broken.status).toBe(503);
+    expect(((await broken.json()) as { healthy: boolean }).healthy).toBe(false);
   });
   it('never publishes private key material', async () => {
     const { keys } = await admin.browser.get('/.well-known/jwks.json');
