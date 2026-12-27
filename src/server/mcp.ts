@@ -113,10 +113,11 @@ export async function handleMcp(c: Ctx, app: App): Promise<Response> {
   app.limiter.check(`mcp:${rateLimitKey(c.var.meta.ip)}`, 600, 60_000);
   const key = c.req.header('x-api-key') ?? /^bearer (.+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
   if (!key) throw new ApiError(401, 'no_api_key_provided', 'Send an API key in the X-API-Key header or as a bearer token');
-  const principal = await access.authenticateApiKey(app, key, c.var.meta);
   if (c.req.method !== 'POST') return c.body(null, 405, { allow: 'POST' });
 
   const message = (await readJson(c)) as { jsonrpc?: string; id?: string | number; method?: string; params?: Record<string, unknown> };
+  // Looked up after the body arrived, so the permissions are current.
+  const principal = await access.authenticateApiKey(app, key, c.var.meta);
   if (Array.isArray(message) || message?.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } }, 400);
   }
