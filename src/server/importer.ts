@@ -43,6 +43,61 @@ const importSchema = z.object({
 });
 export type ImportData = z.input<typeof importSchema>;
 
+/** Matches the Workers/DO simultaneous subrequest limit and bounds decoded image memory. */
+export const IMAGE_UPLOAD_CONCURRENCY = 6;
+
+interface ImageUpload {
+  key: string;
+  encoded: string;
+  allowSvg: boolean;
+  save: (type: string) => void;
+}
+
+async function uploadImages(app: App, uploads: ImageUpload[], warnings: string[]): Promise<void> {
+  if (uploads.length === 0) return;
+
+  const completed: { save: (type: string) => void; type: string }[] = [];
+  const uploadWarnings: (string | undefined)[] = new Array(uploads.length);
+  let next = 0;
+  let failed = false;
+  let firstError: unknown;
+
+  const worker = async () => {
+    while (!failed) {
+      const index = next++;
+      if (index >= uploads.length) return;
+      const upload = uploads[index]!;
+      try {
+        const bytes = fromBase64(upload.encoded);
+        const type = sniffImage(bytes, upload.allowSvg);
+        if (!type) {
+          uploadWarnings[index] = `Skipped the image ${upload.key}, which is not a supported format`;
+          continue;
+        }
+        await app.env.IMAGES.put(upload.key, bytes);
+        completed.push({ save: upload.save, type });
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(IMAGE_UPLOAD_CONCURRENCY, uploads.length) }, () => worker()));
+  if (completed.length > 0) {
+    app.db.tx(() => {
+      for (const item of completed) item.save(item.type);
+    });
+  }
+  if (failed) throw firstError;
+  for (const warning of uploadWarnings) {
+    if (warning) warnings.push(warning);
+  }
+}
+
 export async function importData(app: App, meta: Meta, input: unknown) {
   const data = importSchema.parse(input);
   const { db } = app;
@@ -117,24 +172,36 @@ export async function importData(app: App, meta: Meta, input: unknown) {
     audit(db, 'DATA_IMPORTED', meta, null, { users: String(data.users.length), clients: String(data.clients.length), groups: String(data.groups.length) });
   });
 
-  const storeImage = async (key: string, encoded: string | undefined, allowSvg: boolean, save: (type: string) => void) => {
-    if (!encoded) return;
-    const bytes = fromBase64(encoded);
-    const type = sniffImage(bytes, allowSvg);
-    if (!type) {
-      warnings.push(`Skipped the image ${key}, which is not a supported format`);
-      return;
-    }
-    await app.env.IMAGES.put(key, bytes);
-    save(type);
-  };
+  const uploads: ImageUpload[] = [];
   for (const user of data.users) {
-    await storeImage(`profile/${user.id}`, user.picture, false, (type) => db.run('UPDATE users SET picture_type = ? WHERE id = ?', type, user.id));
+    if (user.picture) {
+      uploads.push({
+        key: `profile/${user.id}`,
+        encoded: user.picture,
+        allowSvg: false,
+        save: (type) => db.run('UPDATE users SET picture_type = ? WHERE id = ?', type, user.id),
+      });
+    }
   }
   for (const client of data.clients) {
-    await storeImage(`client/${client.id}/light`, client.logo, true, (type) => db.run('UPDATE clients SET logo_type = ? WHERE id = ?', type, client.id));
-    await storeImage(`client/${client.id}/dark`, client.darkLogo, true, (type) => db.run('UPDATE clients SET dark_logo_type = ? WHERE id = ?', type, client.id));
+    if (client.logo) {
+      uploads.push({
+        key: `client/${client.id}/light`,
+        encoded: client.logo,
+        allowSvg: true,
+        save: (type) => db.run('UPDATE clients SET logo_type = ? WHERE id = ?', type, client.id),
+      });
+    }
+    if (client.darkLogo) {
+      uploads.push({
+        key: `client/${client.id}/dark`,
+        encoded: client.darkLogo,
+        allowSvg: true,
+        save: (type) => db.run('UPDATE clients SET dark_logo_type = ? WHERE id = ?', type, client.id),
+      });
+    }
   }
+  await uploadImages(app, uploads, warnings);
   return {
     users: data.users.length, groups: data.groups.length, clients: data.clients.length,
     passkeys: data.users.reduce((sum, user) => sum + user.passkeys.length, 0),
