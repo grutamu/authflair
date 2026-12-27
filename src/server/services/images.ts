@@ -2,7 +2,7 @@ import type { App, Principal } from '../app.ts';
 import { confirm, requireSudo } from '../app.ts';
 import { ApiError, fromUtf8, notFound } from '../util.ts';
 import { getClientRow, type ClientRow } from './clients.ts';
-import { getUserRow, protectAdmin, type UserRow } from './users.ts';
+import { assertMayEditSelf, getUserRow, protectAdmin, type UserRow } from './users.ts';
 
 const MAX_IMAGE_SIZE = 2 * 1024 * 1024;
 
@@ -87,14 +87,16 @@ export async function getProfilePicture(app: App, userId: string): Promise<Respo
 }
 
 export async function setProfilePicture(app: App, principal: Principal, userId: string, request: Request): Promise<void> {
-  if (!getUserRow(app.db, userId)) throw notFound('User');
-  const { bytes, type } = await readImage(request, false);
   const check = () => {
-    confirm(principal);
     const user = getUserRow(app.db, userId);
     if (!user) throw notFound('User');
-    if (userId !== principal.user.id) protectAdmin(principal, user);
+    // The admin route has asked for users:write already. This is about whose picture it is by now.
+    if (userId === principal.user.id) assertMayEditSelf(app.db, user);
+    else protectAdmin(principal, user);
+    confirm(principal);
   };
+  check();
+  const { bytes, type } = await readImage(request, false);
   await store(app, check, `profile/${userId}`, bytes, (stored) =>
     app.db.run('UPDATE users SET picture_type = ?, picture_version = picture_version + 1 WHERE id = ?', stored ? type : null, userId));
 }

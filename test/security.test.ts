@@ -7,11 +7,11 @@ import { confirm, type App, type Principal } from '../src/server/app.ts';
 import { createApiKey, createApiKeySchema, createLoginCode, createSignupToken, createSignupTokenSchema } from '../src/server/services/access.ts';
 import { createClient, createClientSchema, createSecret, createSecretSchema } from '../src/server/services/clients.ts';
 import { parseNetworks } from '../src/server/network.ts';
-import { sniffImage } from '../src/server/services/images.ts';
+import { setProfilePicture, sniffImage } from '../src/server/services/images.ts';
 import type { SessionRow } from '../src/server/services/sessions.ts';
 import { getUserRow } from '../src/server/services/users.ts';
 import { RateLimiter } from '../src/server/util.ts';
-import { ACCOUNT_SCOPES, ADMIN_SCOPES, SESSION_SCOPES } from '../src/shared/scopes.ts';
+import { ACCOUNT_SCOPES, ADMIN_SCOPES, SESSION_SCOPES, type Scope } from '../src/shared/scopes.ts';
 import {
   addClient, addUser, authorize, authorizeUrl, b64url, Browser, CALLBACK, decode, exchange, locationOf, ORIGIN, reauthenticate, refreshWith, registerPasskey, setUp, sha256, signIn,
   token, userinfo, type Person,
@@ -599,6 +599,8 @@ describe('API keys of admins', () => {
 });
 
 describe('what one account can store', () => {
+  /** As if enough time had passed. */
+  const forgetLimits = () => runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), (instance) => void (instance as unknown as { app: App }).app.accountLimiter['windows'].clear());
   const count = async (table: string) => (await sql(`SELECT COUNT(*) AS n FROM ${table}`))[0]!.n as number;
 
   it('is limited for refresh tokens, and using an old one again is still noticed', async () => {
@@ -606,24 +608,27 @@ describe('what one account can store', () => {
     let { refresh_token: current } = (await exchange((await authorize(admin.browser, client.id, { scope: 'openid offline_access' })).get('code')!, client)).body;
     const used: string[] = [];
     for (let i = 0; i < 70; i++) {
-      // A new instance of the limiter, as after ten minutes.
-      if (i % 25 === 24) await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), (instance) => void (instance as unknown as { app: { limiter: { windows: Map<string, unknown> } } }).app.limiter.windows.clear());
+      if (i % 25 === 24) await forgetLimits();
       used.push(current);
       const response = await refreshWith(current, client);
       expect(response.status).toBe(200);
       current = response.body.refresh_token;
     }
     expect(await count('refresh_tokens')).toBeLessThanOrEqual(52);
-    // Far enough back to be past the grace period for retries.
-    expect((await refreshWith(used.at(-30)!, client)).body.error).toBe('invalid_grant');
+    // The very first one is long gone from the database.
+    expect((await refreshWith(used[0]!, client)).body.error).toBe('invalid_grant');
     expect((await refreshWith(current, client)).body.error).toBe('invalid_grant');
+    expect((await admin.browser.get('/api/admin/audit-logs?filters[event]=TOKEN_REUSE_DETECTED')).pagination.totalItems).toBe(1);
   });
 
   it('is limited for sign-ins to an app, sessions, and refreshes per hour', async () => {
     const bob = await addUser(admin.browser, 'bob');
     const client = await addClient(admin.browser, { skipConsent: true });
     const tokens: string[] = [];
-    for (let i = 0; i < 55; i++) tokens.push((await exchange((await authorize(bob.browser, client.id)).get('code')!, client)).body.refresh_token);
+    for (let i = 0; i < 55; i++) {
+      if (i % 25 === 24) await forgetLimits();
+      tokens.push((await exchange((await authorize(bob.browser, client.id)).get('code')!, client)).body.refresh_token);
+    }
     expect(await count('grants')).toBe(50);
     expect((await refreshWith(tokens[0]!, client)).status).toBe(400);
     expect((await refreshWith(tokens.at(-1)!, client)).status).toBe(200);
@@ -660,5 +665,122 @@ describe('small things', () => {
     body.set('file', new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'a.png'));
     expect(await status(bob.browser, '/api/users/me/profile-picture', { method: 'PUT', body })).toBe(403);
     expect(await status(bob.browser, '/api/users/me/profile-picture', { method: 'DELETE' })).toBe(403);
+  });
+});
+
+describe('a picture upload checks again before it is saved', () => {
+  const pngRequest = () => {
+    const bytes = new Uint8Array(128);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const body = new FormData();
+    body.set('file', new File([bytes], 'pic.png', { type: 'image/png' }));
+    return new Request(`${ORIGIN}/api/users/me/profile-picture`, { method: 'PUT', body });
+  };
+
+  it('when the person became an admin and the key lost that permission', async () => {
+    const bob = await addUser(admin.browser, 'bob');
+    const result = await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), async (instance) => {
+      const { app } = instance as unknown as { app: App };
+      const initialScopes = new Set<Scope>(['users:write', 'admin-access:write']);
+      let currentScopes = new Set<Scope>(['users:write', 'admin-access:write']);
+
+      const originalPut = app.env.IMAGES.put.bind(app.env.IMAGES);
+      let mutated = false;
+      app.env.IMAGES.put = (async (...args: Parameters<typeof originalPut>) => {
+        if (!mutated) {
+          mutated = true;
+          app.db.run('UPDATE users SET is_admin = 1 WHERE id = ?', bob.user.id);
+          currentScopes = new Set<Scope>(['users:write']);
+        }
+        return originalPut(...args);
+      }) as typeof app.env.IMAGES.put;
+
+      const principal: Principal = {
+        kind: 'api_key',
+        user: getUserRow(app.db, admin.user.id)!,
+        scopes: initialScopes,
+        meta: { ip: '203.0.113.7', country: '', city: '', userAgent: '' },
+        used: new Set<Scope>(['users:write']),
+        reload: () => ({ scopes: currentScopes }),
+      };
+      return setProfilePicture(app, principal, bob.user.id, pngRequest()).then(() => 'allowed', (e: { code?: string }) => e.code ?? 'error');
+    });
+    expect(result).toBe('forbidden');
+  });
+
+  it('when people may no longer edit themselves', async () => {
+    const bob = await addUser(admin.browser, 'bob');
+    const result = await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), async (instance) => {
+      const { app } = instance as unknown as { app: App };
+      const originalPut = app.env.IMAGES.put.bind(app.env.IMAGES);
+      let mutated = false;
+      app.env.IMAGES.put = (async (...args: Parameters<typeof originalPut>) => {
+        if (!mutated) {
+          mutated = true;
+          app.db.run(`INSERT INTO config (key, value) VALUES ('allowOwnAccountEdit', 'false') ON CONFLICT (key) DO UPDATE SET value = 'false'`);
+        }
+        return originalPut(...args);
+      }) as typeof app.env.IMAGES.put;
+
+      const scopes = new Set<Scope>([...ACCOUNT_SCOPES, ...SESSION_SCOPES]);
+      const principal: Principal = {
+        kind: 'session',
+        user: getUserRow(app.db, bob.user.id)!,
+        session: { id: 's', sudo_at: Date.now() } as never,
+        scopes,
+        meta: { ip: '203.0.113.8', country: '', city: '', userAgent: '' },
+        used: new Set<Scope>(['account:write']),
+        reload: () => ({ scopes }),
+      };
+      return setProfilePicture(app, principal, bob.user.id, pngRequest()).then(() => 'allowed', (e: { code?: string }) => e.code ?? 'error');
+    });
+    expect(result).toBe('forbidden');
+  });
+});
+
+describe('limits', () => {
+  it('of an account can’t be reset by strangers', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true });
+    for (let i = 0; i < 30; i++) expect(await status(admin.browser, authorizeUrl(client.id))).toBe(302);
+    await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), (instance) => {
+      const { limiter } = (instance as unknown as { app: App }).app;
+      for (let i = 0; i < RateLimiter.MAX_WINDOWS; i++) limiter.check(`login:${i}`, 1, 60_000);
+    });
+    expect(await status(admin.browser, authorizeUrl(client.id))).toBe(429);
+    // One app at its limit doesn't keep anyone out of the others.
+    const other = await addClient(admin.browser, { skipConsent: true });
+    expect(await status(admin.browser, authorizeUrl(other.id))).toBe(302);
+  });
+
+  it('for writes also count over MCP', async () => {
+    const key = await makeKey(['groups:write']);
+    await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), (instance) =>
+      void (instance as unknown as { app: App }).app.accountLimiter['windows'].set(`write:${admin.user.id}`, { count: 3000, resetsAt: Date.now() + 3600_000 }));
+    const response = await exports.default.fetch(new Request(`${ORIGIN}/mcp`, {
+      method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'create_group', arguments: { name: 'over', friendlyName: 'Over' } } }),
+    }));
+    expect(((await response.json()) as { result: { isError?: boolean } }).result.isError).toBe(true);
+  });
+});
+
+describe('removing passkeys and API keys', () => {
+  it('takes a browser session with a passkey proof', async () => {
+    await registerPasskey(admin.browser);
+    const [passkey] = await admin.browser.get('/api/webauthn/credentials');
+    const { apiKey, token: key } = await admin.browser.post('/api/api-keys', { name: 'some key', scopes: ['account:passkeys', 'account:api-keys'], expiresAt: new Date(Date.now() + 1e8).toISOString() });
+    const paths = [`/api/webauthn/credentials/${passkey.id}`, `/api/api-keys/${apiKey.id}`];
+    for (const path of paths) expect(await withKey(key, path, { method: 'DELETE' })).toBe(403);
+    await staleCookie();
+    for (const path of paths) expect(await status(admin.browser, path, { method: 'DELETE' })).toBe(403);
+    await reauthenticate(admin.browser, admin.passkey);
+    for (const path of paths) expect(await status(admin.browser, path, { method: 'DELETE' })).toBe(204);
+  });
+});
+
+describe('signup links', () => {
+  it('are logged when they are made', async () => {
+    await admin.browser.post('/api/admin/signup-tokens', { ttl: '1h' });
+    expect((await admin.browser.get('/api/admin/audit-logs?filters[event]=SIGNUP_LINK_CREATED')).pagination.totalItems).toBe(1);
   });
 });

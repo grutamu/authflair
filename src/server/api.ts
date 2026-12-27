@@ -1,6 +1,6 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import { z } from 'zod';
-import { confirm, requireAdminAccess, type App, type Principal } from './app.ts';
+import { confirm, countWrite, requireAdminAccess, type App, type Principal } from './app.ts';
 import type { Scope } from '../shared/scopes.ts';
 import { assertSameOrigin, authorize, BROWSER_COOKIE, listQuery, newRouter, readCookie, readFields, readJson, SESSION_COOKIE, sessionPrincipal, setCookie, type Ctx } from './http.ts';
 import { importData } from './importer.ts';
@@ -40,8 +40,7 @@ export function apiRoutes(app: App) {
       // Read first, so permissions are looked up right before they are used and not while the client is still sending.
       if (/^application\/json\b/i.test(c.req.header('content-type') ?? '')) await c.req.text();
       const principal = await authorize(c, app, scope);
-      // Keeps one account from using up the database's daily writes.
-      if (c.req.method !== 'GET') app.limiter.check(`write:${principal.user.id}`, principal.user.is_admin ? 3000 : 300, 60 * MINUTE);
+      if (c.req.method !== 'GET') countWrite(app, principal);
       const result = await handler(c, principal);
       return result instanceof Response ? result : result === undefined ? c.body(null, 204) : c.json(result);
     });
@@ -123,7 +122,7 @@ export function apiRoutes(app: App) {
   on('GET', '/api/webauthn/credentials', 'account:passkeys', (_c, p) => passkeys.listPasskeys(db, p.user.id));
   on('PATCH', '/api/webauthn/credentials/:id', 'account:passkeys', async (c, p) =>
     passkeys.renamePasskey(db, p.user.id, param(c), ((await readJson(c)) as { name?: unknown })?.name));
-  on('DELETE', '/api/webauthn/credentials/:id', 'account:passkeys', (c, p) => passkeys.deletePasskey(app, p, param(c)));
+  session('DELETE', '/api/webauthn/credentials/:id', (c, p) => passkeys.deletePasskey(app, p, param(c)));
 
   // Signing in by approving on another device
 
@@ -141,11 +140,11 @@ export function apiRoutes(app: App) {
   });
   const code = z.object({ code: z.string().max(100) });
   session('POST', '/api/device-login/verification', async (c, p) => {
-    app.limiter.check(`user-code:${p.user.id}`, 20, MINUTE);
+    app.accountLimiter.check(`user-code:${p.user.id}`, 20, MINUTE);
     return access.inspectDeviceLogin(db, code.parse(await readJson(c)).code);
   });
   session('POST', '/api/device-login/verification/decision', async (c, p) => {
-    app.limiter.check(`user-code:${p.user.id}`, 20, MINUTE);
+    app.accountLimiter.check(`user-code:${p.user.id}`, 20, MINUTE);
     const body = code.extend({ decision: z.enum(['approve', 'deny']) }).parse(await readJson(c));
     access.decideDeviceLogin(app, p, body.code, body.decision === 'approve');
   });
@@ -187,11 +186,11 @@ export function apiRoutes(app: App) {
     return c.json(await answerInteraction(app, param(c), await browserOf(c, app), await sessionPrincipal(c, app), answer ?? {}));
   });
   session('POST', '/api/oidc/device/info', async (c, p) => {
-    app.limiter.check(`user-code:${p.user.id}`, 20, MINUTE);
+    app.accountLimiter.check(`user-code:${p.user.id}`, 20, MINUTE);
     return inspectDeviceCode(app, p, code.parse(await readJson(c)).code);
   });
   session('POST', '/api/oidc/device/verify', async (c, p) => {
-    app.limiter.check(`user-code:${p.user.id}`, 20, MINUTE);
+    app.accountLimiter.check(`user-code:${p.user.id}`, 20, MINUTE);
     const body = code.extend({ approve: z.boolean(), scopes: z.array(z.string()).optional() }).parse(await readJson(c));
     decideDeviceCode(app, p, body.code, body);
   });
@@ -200,10 +199,7 @@ export function apiRoutes(app: App) {
 
   on('GET', '/api/users/me', 'account:read', (_c, p) => users.userDto(db, p.user));
   on(['PUT', 'PATCH'], '/api/users/me', 'account:write', async (c, p) => users.updateOwnProfile(app, p, users.profileSchema.parse(await readFields(c))));
-  on('PUT', '/api/users/me/profile-picture', 'account:write', (c, p) => {
-    users.assertMayEditSelf(db, p.user);
-    return images.setProfilePicture(app, p, p.user.id, c.req.raw);
-  });
+  on('PUT', '/api/users/me/profile-picture', 'account:write', (c, p) => images.setProfilePicture(app, p, p.user.id, c.req.raw));
   on('DELETE', '/api/users/me/profile-picture', 'account:write', (_c, p) => {
     users.assertMayEditSelf(db, p.user);
     return images.deleteProfilePicture(app, p.user.id);
@@ -231,7 +227,7 @@ export function apiRoutes(app: App) {
   session('POST', '/api/api-keys', async (c, p) => c.json(await access.createApiKey(app, p, access.createApiKeySchema.parse(await readJson(c))), 201));
   on(['PUT', 'PATCH'], '/api/api-keys/:id', 'account:session', async (c, p) => access.updateApiKey(app, p, param(c), access.updateApiKeySchema.parse(await readJson(c))));
   session('POST', '/api/api-keys/:id/renew', async (c, p) => access.renewApiKey(app, p, param(c), access.renewApiKeySchema.parse(await readJson(c))));
-  on('DELETE', '/api/api-keys/:id', 'account:api-keys', (c, p) => access.revokeApiKey(app, p, param(c)));
+  session('DELETE', '/api/api-keys/:id', (c, p) => access.revokeApiKey(app, p, param(c)));
 
   // Administration
 

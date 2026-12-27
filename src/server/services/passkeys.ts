@@ -208,7 +208,7 @@ export const startLogin = (app: App) => assertionOptions(app, 'login');
 
 export async function finishLogin(app: App, meta: Meta, challengeId: string, response: AuthenticationResponseJSON, remember: boolean) {
   const user = await verifyAssertion(app, await openChallenge(app, 'login', challengeId), response);
-  app.limiter.check(`login-user:${user.id}`, 60, 60 * MINUTE);
+  app.accountLimiter.check(`login-user:${user.id}`, 60, 60 * MINUTE);
   const session = await createSession(app, user.id, 'phr', meta, { remember });
   audit(app.db, 'SIGN_IN', meta, user);
   return { user, session };
@@ -221,7 +221,9 @@ export async function finishReauthentication(app: App, principal: Principal, cha
   const challenge = await openChallenge(app, 'reauthenticate', challengeId, principal.session!.id);
   const user = await verifyAssertion(app, challenge, response);
   if (user.id !== principal.user.id) throw new ApiError(401, 'webauthn_authentication_failed', 'That passkey belongs to another account');
-  return (await prepareElevation(app.db, principal.session!.id))();
+  const elevate = await prepareElevation(app.db, principal.session!.id);
+  confirm(principal);
+  return elevate();
 }
 
 export function renamePasskey(db: DB, userId: string, id: string, name: unknown): PasskeyDto {

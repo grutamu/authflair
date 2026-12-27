@@ -1,6 +1,6 @@
 /** Stateless MCP endpoint (Streamable HTTP, JSON responses) that lets an assistant administrate Authflair with an API key. */
 import { z } from 'zod';
-import { requireScope, type App, type Principal } from './app.ts';
+import { countWrite, requireScope, type App, type Principal } from './app.ts';
 import type { Scope } from '../shared/scopes.ts';
 import { readJson, toApiError, type Ctx } from './http.ts';
 import * as access from './services/access.ts';
@@ -102,6 +102,7 @@ async function callTool(app: App, principal: Principal, params: { name?: unknown
   if (!found) return text('Unknown tool', true);
   try {
     requireScope(principal, found.scope);
+    if (found.effect !== 'read') countWrite(app, principal);
     const result = await found.run(app, principal, found.schema.parse(params.arguments ?? {}) as never);
     return text(result === undefined ? 'Done' : JSON.stringify(result));
   } catch (error) {

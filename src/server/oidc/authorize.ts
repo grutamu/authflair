@@ -183,8 +183,11 @@ async function issueCode(app: App, request: AuthorizeRequest, client: ClientRow,
   const { db } = app;
   const { session, user } = browser;
   // Every code is stored and logged, so there is a limit to how many one account can ask for.
-  app.limiter.check(`authorize-user:${user.id}`, 60, MINUTE);
-  app.limiter.check(`authorize-user-hour:${user.id}`, 600, HOUR);
+  // The lower limit per app keeps a broken or malicious one from using up what the others need.
+  app.accountLimiter.check(`authorize:${user.id}:${client.id}`, 30, MINUTE);
+  app.accountLimiter.check(`authorize-hour:${user.id}:${client.id}`, 200, HOUR);
+  app.accountLimiter.check(`authorize:${user.id}`, 90, MINUTE);
+  app.accountLimiter.check(`authorize-hour:${user.id}`, 600, HOUR);
   const code = randomToken();
   const codeHash = await hash(code);
   db.tx(() => {

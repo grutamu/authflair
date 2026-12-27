@@ -147,11 +147,14 @@ export async function createSignupToken(app: App, principal: Principal, input: z
   const id = crypto.randomUUID();
   const now = Date.now();
   const tokenHash = await hash(token);
-  confirm(principal);
-  db.run(
-    'INSERT INTO signup_tokens (id, token_hash, prefix, usage_limit, group_ids, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    id, tokenHash, token.slice(0, 4), input.usageLimit, JSON.stringify(input.userGroupIds), now + input.ttl, now,
-  );
+  db.tx(() => {
+    confirm(principal);
+    db.run(
+      'INSERT INTO signup_tokens (id, token_hash, prefix, usage_limit, group_ids, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      id, tokenHash, token.slice(0, 4), input.usageLimit, JSON.stringify(input.userGroupIds), now + input.ttl, now,
+    );
+    audit(db, 'SIGNUP_LINK_CREATED', principal.meta, null, { prefix: token.slice(0, 4), usageLimit: String(input.usageLimit), groups: String(input.userGroupIds.length) }, principal);
+  });
   return { ...signupTokenDto(db, db.get<SignupTokenRow>('SELECT * FROM signup_tokens WHERE id = ?', id)!), token, url: `${app.issuer}/signup/${token}` };
 }
 
@@ -408,6 +411,7 @@ export async function renewApiKey(app: App, principal: Principal, id: string, in
 }
 
 export function revokeApiKey(app: App, principal: Principal, id: string): void {
+  requireKeyManagement(principal);
   const row = apiKeyRow(app.db, principal.user.id, id);
   app.db.run('DELETE FROM api_keys WHERE id = ?', id);
   audit(app.db, 'API_KEY_REVOKED', principal.meta, principal.user, { apiKeyName: row.name }, principal);

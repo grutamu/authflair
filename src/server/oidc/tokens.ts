@@ -25,8 +25,15 @@ export interface GrantRow {
 
 /** Sign-ins of one user to one app that are kept at once. The oldest one gives way. */
 const MAX_GRANTS = 50;
-/** Used refresh tokens that are remembered per sign-in, to notice when one of them is used again. */
+/** Used refresh tokens that are stored per sign-in. Older ones are still recognized by the grant's ID in them. */
 const MAX_ROTATED = 50;
+
+/**
+ * A refresh token names its grant. The ID is random and appears nowhere else outside the server, so whoever has a token with it once got it from us.
+ * That way using an old token again is noticed even after its row is gone.
+ */
+const newRefreshToken = (grantId: string) => `af_rt_${grantId}_${randomToken()}`;
+const grantIdOf = (refreshToken: string) => /^af_rt_([0-9a-f-]{36})_/.exec(refreshToken)?.[1];
 
 const invalidGrant = (description: string) => new OAuthError('invalid_grant', description);
 
@@ -68,7 +75,7 @@ async function issueTokens(app: App, client: ClientRow, grant: GrantRow, user: U
   const lifetime = client.access_token_minutes * MINUTE;
   const exp = iat + lifetime / 1000;
   const jti = crypto.randomUUID();
-  const refreshToken = `af_rt_${randomToken()}`;
+  const refreshToken = newRefreshToken(grant.id);
   const refreshHash = await hash(refreshToken);
   const refreshExpiry = now + client.refresh_token_minutes * MINUTE;
 
@@ -168,23 +175,29 @@ async function exchangeCode(app: App, client: ClientRow, form: Map<string, strin
 
 async function refresh(app: App, client: ClientRow, form: Map<string, string>, meta: Meta) {
   const { db } = app;
-  const tokenHash = await hash(form.get('refresh_token') ?? '');
+  const presented = form.get('refresh_token') ?? '';
+  const tokenHash = await hash(presented);
   const bad = () => invalidGrant('The refresh token is invalid or has expired');
 
   type Outcome = { ok: true; grant: GrantRow; user: UserRow; scope: string } | { ok: false; error: OAuthError };
   const outcome = db.tx((): Outcome => {
     const token = db.get<{ grant_id: string; parent_hash: string | null; rotated_at: number | null; expires_at: number }>('SELECT * FROM refresh_tokens WHERE token_hash = ?', tokenHash);
-    const grant = token && db.get<GrantRow>('SELECT * FROM grants WHERE id = ?', token.grant_id);
-    if (!token || !grant || grant.client_id !== client.id || token.expires_at <= Date.now()) return { ok: false, error: bad() };
-    // A retry is only plausible while nothing that came out of the first attempt has been used.
-    const continued = db.get('SELECT 1 FROM refresh_tokens WHERE parent_hash = ? AND rotated_at IS NOT NULL', tokenHash) !== undefined;
-    if (token.rotated_at !== null && (continued || Date.now() > token.rotated_at + REFRESH_GRACE)) {
+    const grant = db.get<GrantRow>('SELECT * FROM grants WHERE id = ?', token?.grant_id ?? grantIdOf(presented) ?? '');
+    if (!grant || grant.client_id !== client.id) return { ok: false, error: bad() };
+    const reused = (): Outcome => {
       db.run('DELETE FROM grants WHERE id = ?', grant.id);
       audit(db, 'TOKEN_REUSE_DETECTED', meta, getUserRow(db, grant.user_id) ?? null, { clientID: client.id, clientName: client.name });
       return { ok: false, error: bad() };
+    };
+    if (!token) return reused();
+    if (token.expires_at <= Date.now()) return { ok: false, error: bad() };
+    // A retry is only plausible while nothing that came out of the first attempt has been used.
+    const continued = db.get('SELECT 1 FROM refresh_tokens WHERE parent_hash = ? AND rotated_at IS NOT NULL', tokenHash) !== undefined;
+    if (token.rotated_at !== null && (continued || Date.now() > token.rotated_at + REFRESH_GRACE)) {
+      return reused();
     }
-    app.limiter.check(`refresh:${grant.id}`, 30, 10 * MINUTE);
-    app.limiter.check(`refresh-user:${grant.user_id}:${client.id}`, 300, HOUR);
+    app.accountLimiter.check(`refresh:${grant.id}`, 30, 10 * MINUTE);
+    app.accountLimiter.check(`refresh-user:${grant.user_id}:${client.id}`, 300, HOUR);
     const requested = form.get('scope')?.split(' ').filter(Boolean);
     const granted = grant.scope.split(' ');
     if (requested?.some((scope) => !granted.includes(scope))) {
@@ -335,7 +348,7 @@ export async function handleRevoke(app: App, request: Request, meta: Meta): Prom
     const jti = await app.keys.verify(token, app.issuer, ACCESS_TOKEN_TYPE).then((payload) => payload.jti, () => undefined);
     grantId = jti && app.db.get<{ grant_id: string }>('SELECT grant_id FROM access_tokens WHERE jti = ?', jti)?.grant_id;
   } else {
-    grantId = app.db.get<{ grant_id: string }>('SELECT grant_id FROM refresh_tokens WHERE token_hash = ?', await hash(token))?.grant_id;
+    grantId = app.db.get<{ grant_id: string }>('SELECT grant_id FROM refresh_tokens WHERE token_hash = ?', await hash(token))?.grant_id ?? grantIdOf(token);
   }
   if (grantId) app.db.run('DELETE FROM grants WHERE id = ? AND client_id = ?', grantId, client.id);
 }

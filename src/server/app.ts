@@ -14,7 +14,10 @@ export class App {
   readonly db: DB;
   readonly keys: SigningKeys;
   readonly sealer: Sealer;
+  /** Limits per network, which anyone can use up. */
   readonly limiter = new RateLimiter();
+  /** Limits per account. Kept apart, so that strangers can't make it forget any. */
+  readonly accountLimiter = new RateLimiter();
   readonly issuer: string;
   readonly rpId: string;
   readonly secure: boolean;
@@ -91,6 +94,11 @@ export function requireSudo(principal: Principal, maxAge = SUDO_MAX_AGE): void {
   if (principal.kind === 'session' && Date.now() - principal.session!.sudo_at > maxAge) {
     throw new ApiError(403, 'sudo_required', 'Confirm it’s you with your passkey to continue');
   }
+}
+
+/** Keeps one account from using up the database's daily writes. */
+export function countWrite(app: App, { user }: Principal): void {
+  app.accountLimiter.check(`write:${user.id}`, user.is_admin ? 3000 : 300, 60 * 60_000);
 }
 
 export function requireAdminAccess(principal: Principal): void {
