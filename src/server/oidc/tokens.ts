@@ -165,11 +165,14 @@ async function refresh(app: App, client: ClientRow, form: Map<string, string>, m
     const token = db.get<{ grant_id: string; parent_hash: string | null; rotated_at: number | null; expires_at: number }>('SELECT * FROM refresh_tokens WHERE token_hash = ?', tokenHash);
     const grant = token && db.get<GrantRow>('SELECT * FROM grants WHERE id = ?', token.grant_id);
     if (!token || !grant || grant.client_id !== client.id || token.expires_at <= Date.now()) return { ok: false, error: bad() };
-    if (token.rotated_at !== null && Date.now() > token.rotated_at + REFRESH_GRACE) {
+    // A retry is only plausible while nothing that came out of the first attempt has been used.
+    const continued = db.get('SELECT 1 FROM refresh_tokens WHERE parent_hash = ? AND rotated_at IS NOT NULL', tokenHash) !== undefined;
+    if (token.rotated_at !== null && (continued || Date.now() > token.rotated_at + REFRESH_GRACE)) {
       db.run('DELETE FROM grants WHERE id = ?', grant.id);
       audit(db, 'TOKEN_REUSE_DETECTED', meta, getUserRow(db, grant.user_id) ?? null, { clientID: client.id, clientName: client.name });
       return { ok: false, error: bad() };
     }
+    app.limiter.check(`refresh:${grant.id}`, 30, 10 * MINUTE);
     const requested = form.get('scope')?.split(' ').filter(Boolean);
     const granted = grant.scope.split(' ');
     if (requested?.some((scope) => !granted.includes(scope))) {

@@ -1,4 +1,4 @@
-import { requireSudo, type App, type Principal } from '../app.ts';
+import { requireSudo, SUDO_MAX_AGE, type App, type Principal } from '../app.ts';
 import type { DB } from '../db.ts';
 import { audit } from '../services/audit.ts';
 import { callbackUrlsOf, clientMetaDto, getClientRow, mayUseClient, type ClientRow } from '../services/clients.ts';
@@ -149,6 +149,8 @@ function nextStep(app: App, request: AuthorizeRequest, client: ClientRow, browse
   const provenSinceRequest = interaction !== undefined && session.authenticated_at > interaction.createdAt;
   const tooOld = request.maxAge !== undefined && Date.now() - session.authenticated_at >= request.maxAge * 1000;
   if ((request.prompt.includes('login') || client.requires_reauthentication || tooOld) && !provenSinceRequest) return 'reauthenticate';
+  // Offline access outlives the session, so a stolen session cookie must not be enough to get it, also for apps that were allowed before.
+  if (request.scopes.includes('offline_access') && Date.now() - session.sudo_at > SUDO_MAX_AGE) return 'reauthenticate';
 
   if (interaction?.consentUser === user.id) return 'done';
   if (request.prompt.includes('consent')) return 'consent';
@@ -261,8 +263,6 @@ export async function answerInteraction(app: App, id: string, browser: Browser, 
   } else if (answer.action === 'consent') {
     if (step !== 'consent') throw wrongStep();
     const scopes = narrowScopes(request.scopes, answer.scopes);
-    // This access outlives the session, so a stolen session cookie must not be enough to give it away.
-    if (scopes.includes('offline_access')) requireSudo(principal);
     answered = { ...interaction, consentUser: principal.user.id, request: { ...request, scopes } };
   } else {
     throw new ApiError(400, 'validation_failed', 'Unknown action');
@@ -280,13 +280,14 @@ function narrowScopes(requested: string[], approved: unknown): string[] {
 // Device authorization grant (RFC 8628)
 
 const DEVICE_CODE_TTL = 15 * MINUTE;
-const MAX_DEVICE_CODES = 200;
+/** Per app, so one app can't use up what the others need. */
+const MAX_DEVICE_CODES = 100;
 
 export async function startDeviceAuthorization(app: App, request: Request, meta: Meta) {
   const form = await readForm(request);
   const client = await authenticateClient(app, request, form, meta.ip);
   if (!client.device_code_enabled) throw new OAuthError('unauthorized_client', 'This app may not use the device code flow');
-  const live = app.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM device_codes WHERE expires_at > ?', Date.now())!.n;
+  const live = app.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM device_codes WHERE client_id = ? AND expires_at > ?', client.id, Date.now())!.n;
   if (live >= MAX_DEVICE_CODES) throw new OAuthError('temporarily_unavailable', 'Too many devices are waiting to sign in', 503);
   const deviceCode = randomToken();
   const userCode = randomCode(8);

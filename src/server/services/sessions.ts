@@ -100,6 +100,7 @@ function endSessions(db: DB, ids: string[]): void {
   db.tx(() => {
     for (const id of ids) {
       db.run('DELETE FROM auth_codes WHERE session_id = ?', id);
+      db.run('DELETE FROM device_codes WHERE session_id = ?', id);
       db.run(`DELETE FROM grants WHERE session_id = ? AND ' ' || scope || ' ' NOT LIKE '% offline_access %'`, id);
       db.run('DELETE FROM sessions WHERE id = ?', id);
     }
@@ -132,12 +133,12 @@ export function cutOffUser(db: DB, userId: string): void {
     db.run('DELETE FROM sessions WHERE user_id = ?', userId);
     db.run('DELETE FROM login_codes WHERE user_id = ?', userId);
     db.run('DELETE FROM device_logins WHERE user_id = ?', userId);
-    db.run('DELETE FROM device_codes WHERE user_id = ?', userId);
     revokeAllGrants(db, userId);
   });
 }
 
 function revokeAllGrants(db: DB, userId: string): void {
   db.run('DELETE FROM auth_codes WHERE user_id = ?', userId);
+  db.run('DELETE FROM device_codes WHERE user_id = ?', userId);
   db.run('DELETE FROM grants WHERE user_id = ?', userId);
 }

@@ -53,24 +53,16 @@ function credentials(request: Request, form: Map<string, string>): { id: string;
   return { id, secret: form.get('client_secret') || undefined };
 }
 
-/** bcrypt is slow on purpose, so a secret that matched once is remembered by its SHA-256 for as long as this instance lives. */
-const verifiedBcrypt = new Map<string, string>();
-
 async function secretMatches(app: App, client: ClientRow, secret: string, ip: string): Promise<boolean> {
   const digest = await hash(secret);
   const active = secretRows(app.db, client.id).filter((row) => row.expires_at === null || row.expires_at > Date.now());
   if (active.some((row) => row.algorithm === 'sha256' && safeEqual(row.hash, digest))) return true;
   for (const row of active.filter((row) => row.algorithm === 'bcrypt')) {
-    const known = verifiedBcrypt.get(row.hash);
-    if (known) {
-      if (safeEqual(known, digest)) return true;
-      continue;
-    }
-    // Comparing is expensive, so guesses are limited per network and per app.
+    // Comparing is expensive, so each network gets few guesses. There is no limit per app, which strangers could use to lock it out.
     app.limiter.check(`bcrypt:${rateLimitKey(ip)}`, 10, 60_000);
-    app.limiter.check(`bcrypt-client:${client.id}`, 30, 60_000);
     if (await bcrypt.compare(secret, row.hash)) {
-      verifiedBcrypt.set(row.hash, digest);
+      // Only secrets imported from Pocket ID use bcrypt. Now that the value is known, it never has to be slow again.
+      app.db.run(`UPDATE client_secrets SET algorithm = 'sha256', hash = ? WHERE id = ?`, digest, row.id);
       return true;
     }
   }

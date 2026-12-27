@@ -224,6 +224,7 @@ const MIGRATIONS: string[] = [
     expires_at INTEGER NOT NULL
   );
   CREATE INDEX refresh_tokens_grant ON refresh_tokens(grant_id);
+  CREATE INDEX refresh_tokens_parent ON refresh_tokens(parent_hash);
 
   CREATE TABLE access_tokens (
     jti TEXT PRIMARY KEY,
