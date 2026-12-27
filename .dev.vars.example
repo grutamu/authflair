@@ -1,0 +1,3 @@
+# Copy to .dev.vars for local development. Never commit the copy.
+ENCRYPTION_KEY=local-dev-only-0123456789abcdef0123456789abcdef
+SETUP_TOKEN=local-dev-only-setup-token

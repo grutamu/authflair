@@ -1,0 +1,69 @@
+import { DB } from './db.ts';
+import type { Env } from './env.ts';
+import { SigningKeys } from './keys.ts';
+import type { Meta } from './util.ts';
+import { ApiError, RateLimiter } from './util.ts';
+import type { Scope } from '../shared/scopes.ts';
+import type { SessionRow } from './services/sessions.ts';
+import type { UserRow } from './services/users.ts';
+
+/** Everything a request handler needs. One instance lives as long as the Durable Object. */
+export class App {
+  readonly db: DB;
+  readonly keys: SigningKeys;
+  readonly limiter = new RateLimiter();
+  readonly issuer: string;
+  readonly rpId: string;
+  readonly secure: boolean;
+
+  constructor(
+    readonly env: Env,
+    storage: DurableObjectStorage,
+  ) {
+    const url = new URL(env.APP_URL);
+    if (url.origin !== env.APP_URL) throw new Error('APP_URL must be an origin without a path or trailing slash');
+    if (!env.ENCRYPTION_KEY || env.ENCRYPTION_KEY.length < 32) throw new Error('ENCRYPTION_KEY must be at least 32 characters');
+    this.issuer = url.origin;
+    this.rpId = url.hostname;
+    this.secure = url.protocol === 'https:';
+    this.db = new DB(storage);
+    this.db.migrate();
+    this.keys = new SigningKeys(this.db, env.ENCRYPTION_KEY);
+  }
+
+  cookieName(name: string): string {
+    return this.secure ? `__Host-${name}` : name;
+  }
+}
+
+/** The authenticated caller together with the scopes it holds. */
+export interface Principal {
+  kind: 'session' | 'api_key';
+  user: UserRow;
+  scopes: ReadonlySet<Scope>;
+  session?: SessionRow;
+  meta: Meta;
+}
+
+export function requireScope(principal: Principal, scope: Scope): void {
+  if (!principal.scopes.has(scope)) {
+    throw new ApiError(403, 'forbidden', `This action needs the ${scope} permission`);
+  }
+}
+
+export const SUDO_MAX_AGE = 15 * 60_000;
+
+/**
+ * Makes a browser session prove its passkey again, so a stolen cookie alone can't be turned into lasting access.
+ * API keys pass: they can't prove a passkey and only hold the scopes they were deliberately given.
+ */
+export function requireSudo(principal: Principal, maxAge = SUDO_MAX_AGE): void {
+  if (principal.kind === 'session' && Date.now() - principal.session!.sudo_at > maxAge) {
+    throw new ApiError(403, 'sudo_required', 'Confirm it’s you with your passkey to continue');
+  }
+}
+
+export function requireAdminAccess(principal: Principal): void {
+  requireScope(principal, 'admin-access:write');
+  requireSudo(principal);
+}
