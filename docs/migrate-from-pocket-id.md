@@ -1,0 +1,43 @@
+# Move from Pocket ID
+
+This moves a Pocket ID v3 instance to Authflair on the **same hostname**, so passkeys keep working and apps need no changes.
+
+## What moves
+
+| Moves | Doesn't move |
+|---|---|
+| Users, profile pictures, groups, custom claims | Sessions and refresh tokens. Everyone signs in once more |
+| Passkeys | Signing keys. Apps fetch the new one on their own |
+| Apps, logos, callback URLs, client secrets, group limits | Settings, signup links and the audit log |
+| Permissions users gave to apps | Features Authflair doesn't have. The import lists them |
+| API keys that haven't expired, except permissions that don't exist here | |
+
+## Differences to know about
+
+- `*` in a callback hostname matches one label. `https://*.example.com` covers `a.example.com` but not `a.b.example.com`.
+- PKCE only accepts `S256`, not `plain`.
+- Only admins can change email addresses, because there is no email delivery to verify a new one.
+- `client_groups` and all standard claims have the same names and values as in Pocket ID's built-in policy.
+
+## Try it first
+
+Passkeys can't be tested on another hostname. Everything else can:
+
+1. On the Pocket ID host, create an export: `pocket-id export --path export.zip`. It contains secrets, so keep it off shared storage.
+2. See what would move, without sending anything: `npm run import -- export.zip --dry-run`
+3. Deploy Authflair to a test hostname, import the export, and get in with `npm run recover`.
+4. Point one unimportant app at the test hostname and sign in.
+
+## Switch over
+
+Plan for a few minutes without sign-ins. Apps where you're already signed in keep working until their own session ends.
+
+1. Make sure you can reach your servers without single sign-on, in case something goes wrong.
+2. Create a fresh export and stop Pocket ID, so nothing changes after the export.
+3. Deploy Authflair with `APP_URL` set to the live hostname. It needs its own empty Durable Object, so use a new Worker name.
+4. Move the hostname's DNS record to the Worker. Write down the old record first.
+5. Import the export: `SETUP_TOKEN=... npm run import -- export.zip https://auth.example.com`
+6. Sign in with your existing passkey, then check each app.
+7. Delete the `SETUP_TOKEN` secret and the export.
+
+**To go back**, restore the old DNS record and start Pocket ID again. Its data is untouched.

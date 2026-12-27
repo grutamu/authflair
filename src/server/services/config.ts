@@ -7,7 +7,7 @@ const bool = z.enum(['true', 'false']);
 /** Keys and string values match Pocket ID's configuration API, so tools written for it keep working. */
 const definitions = {
   appName: { schema: z.string().trim().min(1).max(50), default: 'Authflair', public: true },
-  accentColor: { schema: z.string().regex(/^#[0-9a-f]{6}$/i), default: '#c8372d', public: true },
+  accentColor: { schema: z.string().regex(/^#[0-9a-f]{6}$/i), default: '#f2b01e', public: true },
   sessionDuration: { schema: z.string().regex(/^\d+$/).refine((v) => +v >= 1 && +v <= 43200, 'must be 1 to 43200 minutes'), default: '60', public: false },
   allowOwnAccountEdit: { schema: bool, default: 'true', public: true },
   allowUserSignups: { schema: z.enum(['disabled', 'withToken', 'open']), default: 'disabled', public: true },
