@@ -266,6 +266,20 @@ describe('strangers', () => {
   });
 });
 
+describe('apps that always need the passkey', () => {
+  it('don’t accept a login code instead', async () => {
+    const bob = await addUser(admin.browser, 'bob');
+    const client = await addClient(admin.browser, { skipConsent: true, requiresReauthentication: true });
+    const { token: code } = await admin.browser.post(`/api/admin/users/${bob.user.id}/one-time-access-token`, { ttl: '15m' });
+    const other = new Browser();
+    const id = locationOf(await other.fetch(authorizeUrl(client.id))).pathname.split('/')[2]!;
+    await other.post('/api/one-time-access-token', { token: code });
+    expect((await other.get(`/api/oidc/interactions/${id}`)).step).toBe('reauthenticate');
+    await signIn(other, bob.passkey);
+    expect((await other.get(`/api/oidc/interactions/${id}`)).step).toBe('done');
+  });
+});
+
 describe('demotion', () => {
   it('beats a request that was started before it', async () => {
     const eve = await addUser(admin.browser, 'eve', { isAdmin: true });

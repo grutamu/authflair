@@ -148,7 +148,9 @@ function nextStep(app: App, request: AuthorizeRequest, client: ClientRow, browse
 
   const provenSinceRequest = interaction !== undefined && session.authenticated_at > interaction.createdAt;
   const tooOld = request.maxAge !== undefined && Date.now() - session.authenticated_at >= request.maxAge * 1000;
-  if ((request.prompt.includes('login') || client.requires_reauthentication || tooOld) && !provenSinceRequest) return 'reauthenticate';
+  if ((request.prompt.includes('login') || tooOld) && !provenSinceRequest) return 'reauthenticate';
+  // This setting asks for the passkey itself. Signing in with a login code or from another device doesn't count (compare GHSA-hp74-gm6m-2qm5).
+  if (client.requires_reauthentication && !(interaction !== undefined && session.sudo_at > interaction.createdAt)) return 'reauthenticate';
   // Offline access outlives the session, so a stolen session cookie must not be enough to get it, also for apps that were allowed before.
   if (request.scopes.includes('offline_access') && Date.now() - session.sudo_at > SUDO_MAX_AGE) return 'reauthenticate';
 
