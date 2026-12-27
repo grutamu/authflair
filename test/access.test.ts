@@ -226,6 +226,7 @@ describe('authorization and cross-site protection', () => {
 
 describe('Pocket ID API compatibility', () => {
   it('answers what tools for Pocket ID ask for', async () => {
+    expect(await status(new Browser(), '/livez')).toBe(204);
     const bob = await addUser(admin.browser, 'bob');
     await admin.browser.json(`/api/admin/custom-claims/user/${bob.user.id}`, { method: 'PUT', json: [{ key: 'role', value: 'x' }] });
     expect(await admin.browser.get('/api/admin/custom-claims/suggestions')).toEqual(['role']);

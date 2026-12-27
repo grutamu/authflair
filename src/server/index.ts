@@ -56,7 +56,7 @@ export class AuthDO extends DurableObject<Env> {
   }
 }
 
-const SERVER_PATHS = /^\/(api|\.well-known|mcp|healthz|authorize)(\/|$)/;
+const SERVER_PATHS = /^\/(api|\.well-known|mcp|healthz|livez|authorize)(\/|$)/;
 
 const PAGE_HEADERS: Record<string, string> = {
   'content-security-policy':
