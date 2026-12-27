@@ -120,7 +120,8 @@ function UsersPage() {
 }
 
 function UserPage({ id }: { id: string }) {
-  const base = `/api/admin/users/${id}`;
+  // The ID comes from the address, so it must not be able to change which request is sent.
+  const base = `/api/admin/users/${encodeURIComponent(id)}`;
   const { user: me } = useAppState();
   const { data: user, error, reload } = useApi<User>(base);
   const passkeys = useApi<Passkey[]>(`${base}/webauthn-credentials`).data;
@@ -165,7 +166,7 @@ function UserPage({ id }: { id: string }) {
           </Form>
         )}
       </section>
-      <ClaimsEditor claims={user.customClaims} path={`/api/admin/custom-claims/user/${id}`} onSaved={saved} />
+      <ClaimsEditor claims={user.customClaims} path={`/api/admin/custom-claims/user/${encodeURIComponent(id)}`} onSaved={saved} />
       {!own && (
         <section class="panel">
           <h2>Remove access</h2>
@@ -219,7 +220,7 @@ function GroupsPage() {
 }
 
 function GroupPage({ id }: { id: string }) {
-  const base = `/api/admin/user-groups/${id}`;
+  const base = `/api/admin/user-groups/${encodeURIComponent(id)}`;
   const { data: group, error, reload } = useApi<GroupDetail>(base);
   const users = useApi<Paginated<User>>('/api/admin/users?pagination[limit]=100').data?.data;
   if (!group) return <Loading error={error} />;
@@ -246,7 +247,7 @@ function GroupPage({ id }: { id: string }) {
         <h2>Apps limited to this group</h2>
         {group.allowedClients.length ? <ul class="rows">{group.allowedClients.map((client) => <li key={client.id}><AppPin client={client} size={36} /><Link href={`/admin/apps/${encodeURIComponent(client.id)}`}><strong>{client.name}</strong></Link></li>)}</ul> : <p>None. You can limit an app to groups on its page.</p>}
       </section>
-      <ClaimsEditor claims={group.customClaims} path={`/api/admin/custom-claims/user-group/${id}`} onSaved={reload} />
+      <ClaimsEditor claims={group.customClaims} path={`/api/admin/custom-claims/user-group/${encodeURIComponent(id)}`} onSaved={reload} />
       <section class="panel">
         <h2>Delete group</h2>
         <ConfirmButton label="Delete group" title={`Delete ${group.friendlyName}?`} confirm="Delete group" text="Members lose access to apps that are limited to this group." run={async () => { await api('DELETE', base); navigate('/admin/groups'); }} />
