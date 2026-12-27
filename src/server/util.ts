@@ -120,8 +120,15 @@ export class RateLimiter {
     let window = this.windows.get(key);
     if (!window || window.resetsAt <= now) {
       this.windows.delete(key);
-      // Makes room by forgetting the oldest one. Codes and secrets are too long to guess even without a limit.
-      if (this.windows.size >= RateLimiter.MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
+      // Makes room by forgetting the oldest ones. Codes and secrets are too long to guess even without a limit.
+      // Many at a time, because finding the first entry of a map gets slow after every single deletion.
+      if (this.windows.size >= RateLimiter.MAX_WINDOWS) {
+        let excess = RateLimiter.MAX_WINDOWS / 10;
+        for (const oldest of this.windows.keys()) {
+          if (excess-- <= 0) break;
+          this.windows.delete(oldest);
+        }
+      }
       window = { count: 0, resetsAt: now + windowMs };
       this.windows.set(key, window);
     }
