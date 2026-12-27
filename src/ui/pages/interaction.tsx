@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { ClientMeta, Interaction, UserSummary } from '../../shared/types.ts';
 import { api, reauthenticate } from '../api.ts';
 import { Action, AppPin, Field, Form, Link, Loading, Notice, UserPin } from '../components.tsx';
-import { refreshState, useAppState, useLocation } from '../state.ts';
+import { consumePrefetch, refreshState, useAppState, useLocation } from '../state.ts';
 import { Badge, SignIn, signOut } from './auth.tsx';
 
 const SCOPES: Record<string, [string, string]> = {
@@ -68,7 +68,25 @@ export function InteractionPage({ id }: { id: string }) {
     await signOut();
     await reload();
   };
-  useEffect(() => void reload().catch(setLoadError), [id]);
+  useEffect(() => {
+    let active = true;
+    const target = pathOf(id);
+    const initial = async () => {
+      const cached = consumePrefetch<Interaction>(target);
+      if (cached) {
+        const hit = await cached;
+        if (!active) return;
+        if (hit.ok) {
+          show(hit.data);
+          return;
+        }
+      }
+      const next = await api<Interaction>('GET', target);
+      if (active) show(next);
+    };
+    void initial().catch((failure: Error) => active && setLoadError(failure));
+    return () => void (active = false);
+  }, [id]);
 
   if (!interaction) return <Badge title={loadError ? 'Sign-in failed' : 'Signing in'}><Loading error={loadError} /></Badge>;
   const { client, step, user } = interaction;

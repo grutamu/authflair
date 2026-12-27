@@ -8,7 +8,7 @@ import { AccountPage, ActivityPage, AppsPage } from './pages/account.tsx';
 import { AdminPages } from './pages/admin.tsx';
 import { AddPasskeyPage, ErrorPage, LoginCodePage, LoginPage, LogoutPage, SetupPage, SignupPage } from './pages/auth.tsx';
 import { DevicePage, InteractionPage, LinkPage } from './pages/interaction.tsx';
-import { navigate, refreshState, useAppState, useLocation } from './state.ts';
+import { clearPrefetch, navigate, prefetchRoute, refreshState, useAppState, useLocation } from './state.ts';
 
 function Redirect({ to }: { to: string }) {
   useEffect(() => navigate(to, true), [to]);
@@ -68,7 +68,11 @@ function App() {
 }
 
 const root = document.getElementById('app')!;
+prefetchRoute(location.pathname);
 refreshState().then(
   () => render(<><Banner /><App /><IdentityPrompt /></>, root),
-  () => render(<div class="center"><section class="badge"><h1>Can’t connect</h1><p>The server isn’t responding. Wait a moment, then reload this page.</p></section></div>, root),
+  () => {
+    clearPrefetch();
+    render(<div class="center"><section class="badge"><h1>Can’t connect</h1><p>The server isn’t responding. Wait a moment, then reload this page.</p></section></div>, root);
+  },
 );
