@@ -241,3 +241,12 @@ export function deletePasskey(app: App, principal: Principal, id: string): void 
     audit(db, 'PASSKEY_REMOVED', principal.meta, user, { passkeyName: passkey.name }, principal);
   });
 }
+
+/** For admins, for example when a user lost a device. Unlike users themselves, they may remove the last one. */
+export function deleteUserPasskey(app: App, principal: Principal, user: UserRow, id: string): void {
+  app.db.tx(() => {
+    const removed = app.db.get<{ name: string }>('DELETE FROM passkeys WHERE id = ? AND user_id = ? RETURNING name', id, user.id);
+    if (!removed) throw notFound('Passkey');
+    audit(app.db, 'PASSKEY_REMOVED', principal.meta, user, { passkeyName: removed.name }, principal);
+  });
+}

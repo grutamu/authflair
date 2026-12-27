@@ -36,7 +36,7 @@ describe('authorization code flow', () => {
   it('signs a user in and releases the claims of the granted scopes', async () => {
     const group = await admin.browser.post('/api/admin/user-groups', { name: 'family', friendlyName: 'Family' });
     await admin.browser.json(`/api/admin/users/${admin.user.id}/user-groups`, { method: 'PUT', json: { userGroupIds: [group.id] } });
-    await admin.browser.json(`/api/admin/users/${admin.user.id}/custom-claims`, { method: 'PUT', json: [{ key: 'immich_role', value: 'admin' }] });
+    await admin.browser.json(`/api/admin/custom-claims/user/${admin.user.id}`, { method: 'PUT', json: [{ key: 'immich_role', value: 'admin' }] });
     const client = await addClient(admin.browser);
 
     const params = await authorize(admin.browser, client.id);

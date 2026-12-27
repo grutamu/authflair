@@ -224,9 +224,25 @@ describe('authorization and cross-site protection', () => {
   });
 });
 
+describe('Pocket ID API compatibility', () => {
+  it('answers what tools for Pocket ID ask for', async () => {
+    const bob = await addUser(admin.browser, 'bob');
+    await admin.browser.json(`/api/admin/custom-claims/user/${bob.user.id}`, { method: 'PUT', json: [{ key: 'role', value: 'x' }] });
+    expect(await admin.browser.get('/api/admin/custom-claims/suggestions')).toEqual(['role']);
+    const updated = await admin.browser.json(`/api/admin/users/${bob.user.id}`, { method: 'PUT', json: { displayName: 'Bob', emailVerified: null, disabled: null, userGroupIds: null } });
+    expect(updated).toMatchObject({ displayName: 'Bob', email: 'bob@example.com', disabled: false });
+    expect(await admin.browser.get('/api/admin/audit-logs/filters/users')).toEqual({ [admin.user.id]: 'ada', [bob.user.id]: 'bob' });
+    expect(await admin.browser.get('/api/admin/audit-logs/filters/client-names')).toEqual([]);
+    const [passkey] = await admin.browser.get(`/api/admin/users/${bob.user.id}/webauthn-credentials`);
+    expect(await status(bob.browser, `/api/admin/users/${bob.user.id}/webauthn-credentials/${passkey.id}`, { method: 'DELETE' })).toBe(403);
+    expect(await status(admin.browser, `/api/admin/users/${bob.user.id}/webauthn-credentials/${passkey.id}`, { method: 'DELETE' })).toBe(204);
+    expect(await admin.browser.get(`/api/admin/users/${bob.user.id}/webauthn-credentials`)).toEqual([]);
+  });
+});
+
 describe('claims and images', () => {
   it('refuses reserved claims', async () => {
-    const path = `/api/admin/users/${admin.user.id}/custom-claims`;
+    const path = `/api/admin/custom-claims/user/${admin.user.id}`;
     for (const key of ['sub', 'email', 'Groups', 'aud']) expect(await status(admin.browser, path, { method: 'PUT', json: [{ key, value: 'x' }] })).toBe(400);
   });
   it('checks what an image really is and serves it inert', async () => {

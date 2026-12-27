@@ -2,12 +2,12 @@ import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simp
 import { z } from 'zod';
 import { requireAdminAccess, requireSudo, type App, type Principal } from './app.ts';
 import type { Scope } from '../shared/scopes.ts';
-import { assertSameOrigin, authorize, listQuery, newRouter, readCookie, readJson, SESSION_COOKIE, sessionPrincipal, setCookie, type Ctx } from './http.ts';
+import { assertSameOrigin, authorize, listQuery, newRouter, readCookie, readFields, readJson, SESSION_COOKIE, sessionPrincipal, setCookie, type Ctx } from './http.ts';
 import { importData } from './importer.ts';
 import { answerInteraction, decideDeviceCode, getInteraction, inspectDeviceCode } from './oidc/authorize.ts';
 import { browserOf } from './oidc/routes.ts';
 import * as access from './services/access.ts';
-import { audit, listAuditLogs } from './services/audit.ts';
+import { audit, auditFilterValues, listAuditLogs } from './services/audit.ts';
 import * as clients from './services/clients.ts';
 import { listConfig, updateConfig } from './services/config.ts';
 import * as groups from './services/groups.ts';
@@ -51,7 +51,7 @@ export function apiRoutes(app: App) {
 
   // Health and version
 
-  router.get('/healthz', (c) => c.body(null, 204));
+  router.on('GET', ['/healthz', '/livez'], (c) => c.body(null, 204));
   on('GET', '/api/version/current', 'account:read', () => ({ currentVersion: VERSION }));
   on('GET', '/api/features', 'account:read', () =>
     Object.fromEntries(
@@ -188,7 +188,7 @@ export function apiRoutes(app: App) {
   // The signed-in user
 
   on('GET', '/api/users/me', 'account:read', (_c, p) => users.userDto(db, p.user));
-  on(['PUT', 'PATCH'], '/api/users/me', 'account:write', async (c, p) => users.updateOwnProfile(app, p, users.profileSchema.parse(await readJson(c))));
+  on(['PUT', 'PATCH'], '/api/users/me', 'account:write', async (c, p) => users.updateOwnProfile(app, p, users.profileSchema.parse(await readFields(c))));
   on('PUT', '/api/users/me/profile-picture', 'account:write', (c, p) => images.setProfilePicture(app, p.user.id, c.req.raw));
   on('DELETE', '/api/users/me/profile-picture', 'account:write', (_c, p) => images.deleteProfilePicture(app, p.user.id));
   on('GET', '/api/users/me/clients', 'account:apps', (c, p) => clients.listAccessibleClients(db, p.user.id, listQuery(c)));
@@ -224,14 +224,19 @@ export function apiRoutes(app: App) {
     return id;
   };
   on('GET', '/api/admin/users', 'users:read', (c) => users.listUsers(db, listQuery(c)));
-  on('POST', '/api/admin/users', 'users:write', async (c, p) => c.json(users.createUser(app, p, users.createUserSchema.parse(await readJson(c))), 201));
+  on('POST', '/api/admin/users', 'users:write', async (c, p) => c.json(users.createUser(app, p, users.createUserSchema.parse(await readFields(c))), 201));
   on('GET', '/api/admin/users/:id', 'users:read', (c) => users.getUser(db, param(c)));
-  on(['PUT', 'PATCH'], '/api/admin/users/:id', 'users:write', async (c, p) => users.updateUser(app, p, param(c), users.userSchema.parse(await readJson(c))));
+  on(['PUT', 'PATCH'], '/api/admin/users/:id', 'users:write', async (c, p) => users.updateUser(app, p, param(c), users.userSchema.parse(await readFields(c))));
   on('DELETE', '/api/admin/users/:id', 'users:write', (c, p) => users.deleteUser(app, p, param(c)));
   on('GET', '/api/admin/users/:id/groups', 'users:read', (c) => users.getUser(db, param(c)).userGroups);
   on('PUT', '/api/admin/users/:id/user-groups', 'users:write', async (c, p) =>
     users.setUserGroups(app, p, param(c), ids('userGroupIds').parse(await readJson(c)).userGroupIds!));
   on('GET', '/api/admin/users/:id/webauthn-credentials', 'users:read', (c) => passkeys.listPasskeys(db, userId(c)));
+  on('DELETE', '/api/admin/users/:id/webauthn-credentials/:credentialId', 'users:write', (c, p) => {
+    const user = users.getUserRow(db, userId(c))!;
+    users.protectAdmin(p, user);
+    passkeys.deleteUserPasskey(app, p, user, param(c, 'credentialId'));
+  });
   on('GET', '/api/admin/users/:id/sessions', 'users:read', (c, p) => listSessions(db, userId(c), p.session?.id));
   on('DELETE', '/api/admin/users/:id/sessions', 'users:write', (c, p) => {
     users.protectAdmin(p, users.getUserRow(db, userId(c))!);
@@ -242,7 +247,9 @@ export function apiRoutes(app: App) {
     revokeSession(app, p, param(c), param(c, 'sessionId'));
   });
   on('GET', '/api/admin/users/:id/authorized-clients', 'users:read', (c) => clients.listAuthorizedClients(db, userId(c), listQuery(c)));
-  on('PUT', '/api/admin/users/:id/custom-claims', 'users:write', async (c, p) => groups.setClaims(app, p, 'user', param(c), groups.claimsSchema.parse(await readJson(c))));
+  on('PUT', '/api/admin/custom-claims/user/:id', 'users:write', async (c, p) => groups.setClaims(app, p, 'user', param(c), groups.claimsSchema.parse(await readJson(c))));
+  on('PUT', '/api/admin/custom-claims/user-group/:id', 'groups:write', async (c, p) => groups.setClaims(app, p, 'group', param(c), groups.claimsSchema.parse(await readJson(c))));
+  on('GET', '/api/admin/custom-claims/suggestions', 'users:read', () => groups.claimNames(db));
   on('PUT', '/api/admin/users/:id/profile-picture', 'users:write', (c, p) => {
     users.protectAdmin(p, users.getUserRow(db, userId(c))!);
     return images.setProfilePicture(app, param(c), c.req.raw);
@@ -257,19 +264,18 @@ export function apiRoutes(app: App) {
   });
 
   on('GET', '/api/admin/user-groups', 'groups:read', (c) => groups.listGroups(db, listQuery(c)));
-  on('POST', '/api/admin/user-groups', 'groups:write', async (c, p) => c.json(groups.createGroup(app, p, groups.createGroupSchema.parse(await readJson(c))), 201));
+  on('POST', '/api/admin/user-groups', 'groups:write', async (c, p) => c.json(groups.createGroup(app, p, groups.createGroupSchema.parse(await readFields(c))), 201));
   on('GET', '/api/admin/user-groups/:id', 'groups:read', (c) => groups.getGroup(db, param(c)));
-  on(['PUT', 'PATCH'], '/api/admin/user-groups/:id', 'groups:write', async (c, p) => groups.updateGroup(app, p, param(c), groups.updateGroupSchema.parse(await readJson(c))));
+  on(['PUT', 'PATCH'], '/api/admin/user-groups/:id', 'groups:write', async (c, p) => groups.updateGroup(app, p, param(c), groups.updateGroupSchema.parse(await readFields(c))));
   on('DELETE', '/api/admin/user-groups/:id', 'groups:write', (c, p) => groups.deleteGroup(app, p, param(c)));
   on('PUT', '/api/admin/user-groups/:id/users', 'groups:write', async (c, p) => groups.setGroupUsers(app, p, param(c), ids('userIds').parse(await readJson(c)).userIds!));
   on('PUT', '/api/admin/user-groups/:id/allowed-clients', 'groups:write', async (c, p) =>
     groups.setGroupClients(app, p, param(c), ids('clientIds').parse(await readJson(c)).clientIds!));
-  on('PUT', '/api/admin/user-groups/:id/custom-claims', 'groups:write', async (c, p) => groups.setClaims(app, p, 'group', param(c), groups.claimsSchema.parse(await readJson(c))));
 
   on('GET', '/api/admin/clients', 'clients:read', (c) => clients.listClients(db, listQuery(c)));
-  on('POST', '/api/admin/clients', 'clients:write', async (c, p) => c.json(await clients.createClient(app, p, clients.createClientSchema.parse(await readJson(c))), 201));
+  on('POST', '/api/admin/clients', 'clients:write', async (c, p) => c.json(await clients.createClient(app, p, clients.createClientSchema.parse(await readFields(c))), 201));
   on('GET', '/api/admin/clients/:id', 'clients:read', (c) => clients.getClient(db, param(c)));
-  on(['PUT', 'PATCH'], '/api/admin/clients/:id', 'clients:write', async (c, p) => clients.updateClient(app, p, param(c), clients.updateClientSchema.parse(await readJson(c))));
+  on(['PUT', 'PATCH'], '/api/admin/clients/:id', 'clients:write', async (c, p) => clients.updateClient(app, p, param(c), clients.updateClientSchema.parse(await readFields(c))));
   on('DELETE', '/api/admin/clients/:id', 'clients:write', (c, p) => clients.deleteClient(app, p, param(c)));
   on('PUT', '/api/admin/clients/:id/allowed-user-groups', 'clients:write', async (c, p) =>
     clients.setClientGroups(app, p, param(c), ids('userGroupIds').parse(await readJson(c)).userGroupIds!));
@@ -282,6 +288,8 @@ export function apiRoutes(app: App) {
   on('POST', '/api/admin/clients/:id/logo', 'clients:write', (c, p) => images.setClientLogo(app, p, param(c), variant(c), c.req.raw));
   on('DELETE', '/api/admin/clients/:id/logo', 'clients:write', (c, p) => images.deleteClientLogo(app, p, param(c), variant(c)));
 
+  on('GET', '/api/admin/audit-logs/filters/client-names', 'audit-logs:read', () => auditFilterValues(db).clientNames);
+  on('GET', '/api/admin/audit-logs/filters/users', 'audit-logs:read', () => auditFilterValues(db).users);
   on('GET', '/api/admin/audit-logs', 'audit-logs:read', (c) =>
     listAuditLogs(db, listQuery(c), { userId: c.req.query('filters[userID]'), event: c.req.query('filters[event]'), clientName: c.req.query('filters[clientName]') }));
 
