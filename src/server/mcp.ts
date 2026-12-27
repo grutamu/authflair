@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { requireScope, type App, type Principal } from './app.ts';
 import type { Scope } from '../shared/scopes.ts';
-import { readJson, toApiError, type Ctx } from './http.ts';
+import { invalidateCache, readJson, toApiError, type Ctx } from './http.ts';
 import * as access from './services/access.ts';
 import { AUDIT_EVENTS, changeSettings, listAuditLogs } from './services/audit.ts';
 import * as clients from './services/clients.ts';
@@ -96,13 +96,20 @@ const describe = ({ name, description, effect, schema }: Tool) => ({
   annotations: { readOnlyHint: effect === 'read', destructiveHint: effect === 'destructive', openWorldHint: false },
 });
 
-async function callTool(app: App, principal: Principal, params: { name?: unknown; arguments?: unknown }) {
+async function callTool(c: Ctx, app: App, principal: Principal, params: { name?: unknown; arguments?: unknown }) {
   const text = (value: string, isError = false) => ({ content: [{ type: 'text', text: value }], ...(isError ? { isError } : {}) });
   const found = TOOLS.find((candidate) => candidate.name === params.name);
   if (!found) return text('Unknown tool', true);
   try {
     requireScope(principal, found.scope);
-    const result = await found.run(app, principal, found.schema.parse(params.arguments ?? {}) as never);
+    const parsed = found.schema.parse(params.arguments ?? {}) as { id?: string };
+    const result = await found.run(app, principal, parsed as never);
+    if ((found.name === 'delete_user' || found.name === 'update_user') && typeof parsed.id === 'string') {
+      invalidateCache(c, `/api/users/${encodeURIComponent(parsed.id)}/profile-picture.png`);
+    } else if (found.name === 'delete_client' && typeof parsed.id === 'string') {
+      const id = encodeURIComponent(parsed.id);
+      invalidateCache(c, `/api/clients/${id}/logo`, `/api/clients/${id}/logo?light=true`, `/api/clients/${id}/logo?light=false`);
+    }
     return text(result === undefined ? 'Done' : JSON.stringify(result));
   } catch (error) {
     return text(toApiError(error).message, true);
@@ -138,7 +145,7 @@ export async function handleMcp(c: Ctx, app: App): Promise<Response> {
     case 'tools/list':
       return reply({ tools: TOOLS.filter((candidate) => principal.scopes.has(candidate.scope)).map(describe) });
     case 'tools/call':
-      return reply(await callTool(app, principal, message.params ?? {}));
+      return reply(await callTool(c, app, principal, message.params ?? {}));
     default:
       return c.json({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } });
   }

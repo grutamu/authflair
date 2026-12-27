@@ -2,7 +2,7 @@ import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simp
 import { z } from 'zod';
 import { confirm, requireAdminAccess, type App, type Principal } from './app.ts';
 import type { Scope } from '../shared/scopes.ts';
-import { assertSameOrigin, authorize, BROWSER_COOKIE, listQuery, newRouter, readCookie, readFields, readJson, SESSION_COOKIE, sessionPrincipal, setCookie, type Ctx } from './http.ts';
+import { assertSameOrigin, authorize, BROWSER_COOKIE, invalidateCache, listQuery, newRouter, readCookie, readFields, readJson, SESSION_COOKIE, sessionPrincipal, setCookie, type Ctx } from './http.ts';
 import { importData } from './importer.ts';
 import { answerInteraction, decideDeviceCode, getInteraction, inspectDeviceCode, recordProof } from './oidc/authorize.ts';
 import { browserOf } from './oidc/routes.ts';
@@ -196,9 +196,19 @@ export function apiRoutes(app: App) {
   // The signed-in user
 
   on('GET', '/api/users/me', 'account:read', (_c, p) => users.userDto(db, p.user));
-  on(['PUT', 'PATCH'], '/api/users/me', 'account:write', async (c, p) => users.updateOwnProfile(app, p, users.profileSchema.parse(await readFields(c))));
-  on('PUT', '/api/users/me/profile-picture', 'account:write', (c, p) => images.setProfilePicture(app, p, p.user.id, c.req.raw));
-  on('DELETE', '/api/users/me/profile-picture', 'account:write', (_c, p) => images.deleteProfilePicture(app, p.user.id));
+  on(['PUT', 'PATCH'], '/api/users/me', 'account:write', async (c, p) => {
+    const updated = users.updateOwnProfile(app, p, users.profileSchema.parse(await readFields(c)));
+    invalidateCache(c, `/api/users/${p.user.id}/profile-picture.png`);
+    return updated;
+  });
+  on('PUT', '/api/users/me/profile-picture', 'account:write', async (c, p) => {
+    await images.setProfilePicture(app, p, p.user.id, c.req.raw);
+    invalidateCache(c, `/api/users/${p.user.id}/profile-picture.png`);
+  });
+  on('DELETE', '/api/users/me/profile-picture', 'account:write', async (c, p) => {
+    await images.deleteProfilePicture(app, p.user.id);
+    invalidateCache(c, `/api/users/${p.user.id}/profile-picture.png`);
+  });
   on('GET', '/api/users/me/clients', 'account:apps', (c, p) => clients.listAccessibleClients(db, p.user.id, listQuery(c)));
   on('GET', '/api/users/me/authorized-clients', 'account:apps', (c, p) => clients.listAuthorizedClients(db, p.user.id, listQuery(c)));
   on('DELETE', '/api/users/me/authorized-clients/:clientId', 'account:apps', (c, p) => clients.revokeAuthorization(app, p, param(c, 'clientId')));

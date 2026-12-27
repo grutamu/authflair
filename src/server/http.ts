@@ -13,6 +13,12 @@ export type Ctx = Context<Vars>;
 
 export const SESSION_COOKIE = 'session';
 export const BROWSER_COOKIE = 'browser';
+/** Internal DO-to-Worker header listing relative cache paths to evict from `caches.default`. Stripped before responding. */
+export const CACHE_INVALIDATE_HEADER = 'x-authflair-cache-invalidate';
+
+export function invalidateCache(c: Ctx, ...paths: string[]): void {
+  for (const path of paths) c.header(CACHE_INVALIDATE_HEADER, path, { append: true });
+}
 
 export function readCookie(c: Ctx, app: App, name: string): string | undefined {
   const wanted = `${app.cookieName(name)}=`;

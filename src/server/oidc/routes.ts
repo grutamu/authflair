@@ -66,6 +66,13 @@ export async function browserOf(c: Ctx, app: App): Promise<Browser> {
   return { session: principal?.session, user: principal?.user, secret: readCookie(c, app, BROWSER_COOKIE) };
 }
 
+export const CORS_PREFLIGHT_HEADERS: Record<string, string> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST',
+  'access-control-allow-headers': 'authorization, content-type',
+  'access-control-max-age': '86400',
+};
+
 export function oidcRoutes(app: App) {
   const router = newRouter();
   const limit = (c: Ctx, name: string, perMinute: number) => app.limiter.check(`${name}:${rateLimitKey(c.var.meta.ip)}`, perMinute, 60_000);
@@ -74,11 +81,7 @@ export function oidcRoutes(app: App) {
   const crossOrigin = ['/.well-known/openid-configuration', '/.well-known/oauth-authorization-server', '/.well-known/jwks.json', '/api/oidc/token', '/api/oidc/userinfo', '/api/oidc/revoke', '/api/oidc/device/authorize'];
   for (const path of crossOrigin) {
     router.use(path, async (c, next) => {
-      if (c.req.method === 'OPTIONS') {
-        return c.body(null, 204, {
-          'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'authorization, content-type', 'access-control-max-age': '86400',
-        });
-      }
+      if (c.req.method === 'OPTIONS') return c.body(null, 204, CORS_PREFLIGHT_HEADERS);
       c.header('access-control-allow-origin', '*');
       await next();
     });
