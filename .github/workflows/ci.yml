@@ -89,8 +89,8 @@ jobs:
         env: *cloudflare
       - name: Check the live instance
         id: smoke
-        run: node scripts/smoke.mjs "https://$LIVE_HOST" "${GITHUB_SHA::12}" --restricted || { code=$?; echo "code=$code" >> "$GITHUB_OUTPUT"; exit $code; }
+        run: node scripts/smoke.mjs "https://$LIVE_HOST" "${GITHUB_SHA::12}" --admin-limited
       - name: Roll the live instance back
-        if: failure() && steps.live.outcome == 'success' && steps.smoke.outputs.code == '1'
+        if: failure() && steps.live.outcome == 'success' && steps.smoke.outcome == 'failure'
         run: node node_modules/wrangler/bin/wrangler.js rollback --name authflair --yes --message "The health check failed for ${GITHUB_SHA::7}"
         env: *cloudflare
