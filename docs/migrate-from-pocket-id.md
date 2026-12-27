@@ -25,7 +25,8 @@ Passkeys can't be tested on another hostname. Everything else can:
 
 1. On the Pocket ID host, create an export: `pocket-id export --path export.zip`. It contains secrets, so keep it off shared storage.
 2. See what would move, without sending anything: `npm run import -- export.zip --dry-run`
-3. Deploy Authflair to a test hostname, import the export, and get in with `npm run recover`.
+3. Deploy to a test hostname under its own name, import the export, and get in with `npm run recover`:
+   `npm run deploy -- auth-test.example.com --name authflair-test`
 4. Point one unimportant app at the test hostname and sign in.
 
 ## Switch over
@@ -34,8 +35,8 @@ Plan for a few minutes without sign-ins. Apps where you're already signed in kee
 
 1. Make sure you can reach your servers without single sign-on, in case something goes wrong.
 2. Create a fresh export and stop Pocket ID, so nothing changes after the export.
-3. Deploy Authflair with `APP_URL` set to the live hostname. It needs its own empty Durable Object, so use a new Worker name.
-4. Move the hostname's DNS record to the Worker. Write down the old record first.
+3. Write down the hostname's DNS record, then delete it. Deploying fails while another record is in the way.
+4. Deploy with the live hostname, under a name you haven't used yet, so it starts empty: `npm run deploy -- auth.example.com`
 5. Import the export: `SETUP_TOKEN=... npm run import -- export.zip https://auth.example.com`
 6. Sign in with your existing passkey, then check each app.
 7. Delete the `SETUP_TOKEN` secret and the export.

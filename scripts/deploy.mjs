@@ -1,0 +1,71 @@
+#!/usr/bin/env node
+// Builds and deploys Authflair to a hostname on one of your Cloudflare zones.
+//
+//   npm run deploy -- auth.example.com [--name authflair] [--dry-run]
+//
+// The first deployment creates the storage bucket and the secrets. A copy of the secrets is kept in .secrets/<name>.json
+// (git-ignored). Store that file somewhere safe: without ENCRYPTION_KEY the signing key can't be read.
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { name: { type: 'string', default: 'authflair' }, 'dry-run': { type: 'boolean', default: false } },
+});
+const [hostname] = positionals;
+if (!hostname || !/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(hostname) || !/^[a-z0-9-]+$/.test(values.name)) {
+  console.error('Usage: npm run deploy -- auth.example.com [--name authflair] [--dry-run]');
+  process.exit(2);
+}
+const { name } = values;
+const dryRun = values['dry-run'];
+const bucket = `${name}-images`;
+
+function run(args, { capture = false, allowFailure = false } = {}) {
+  const result = spawnSync('npx', args, { stdio: capture ? ['inherit', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8' });
+  if (result.status !== 0 && !allowFailure) {
+    if (capture) console.error(result.stdout, result.stderr);
+    process.exit(result.status ?? 1);
+  }
+  return { ok: result.status === 0, output: `${result.stdout ?? ''}${result.stderr ?? ''}` };
+}
+
+run(['vite', 'build']);
+
+// Wrangler reads bucket names only from the config file.
+const config = readFileSync('wrangler.jsonc', 'utf8').replace('"authflair-images"', JSON.stringify(bucket));
+writeFileSync('wrangler.production.jsonc', config);
+const base = ['--config', 'wrangler.production.jsonc', '--name', name];
+
+const secretsFile = `.secrets/${name}.json`;
+let secretArgs = [];
+if (!dryRun) {
+  const existing = run(['wrangler', 'secret', 'list', ...base], { capture: true, allowFailure: true });
+  if (!existing.output.includes('ENCRYPTION_KEY')) {
+    if (!existing.ok && !/not found|does not exist|10007/i.test(existing.output)) {
+      console.error(existing.output);
+      process.exit(1);
+    }
+    if (!existsSync(secretsFile)) {
+      mkdirSync('.secrets', { recursive: true, mode: 0o700 });
+      const secret = () => randomBytes(32).toString('base64url');
+      writeFileSync(secretsFile, `${JSON.stringify({ ENCRYPTION_KEY: secret(), SETUP_TOKEN: secret() }, null, 2)}\n`, { mode: 0o600 });
+    }
+    secretArgs = ['--secrets-file', secretsFile];
+    const created = run(['wrangler', 'r2', 'bucket', 'create', bucket], { capture: true, allowFailure: true });
+    if (!created.ok && !/already (exists|own)|10004/i.test(created.output)) {
+      console.error(created.output);
+      process.exit(1);
+    }
+  }
+}
+
+run(['wrangler', 'deploy', ...base, '--domain', hostname, '--var', `APP_URL:https://${hostname}`, ...secretArgs, ...(dryRun ? ['--dry-run'] : [])]);
+
+if (secretArgs.length) {
+  console.log(`\nDeployed to https://${hostname}. The new certificate can take a few minutes.`);
+  console.log(`Open the site and enter the SETUP_TOKEN from ${secretsFile}. Afterwards, remove it from the server:`);
+  console.log(`  npx wrangler secret delete SETUP_TOKEN --name ${name}`);
+}

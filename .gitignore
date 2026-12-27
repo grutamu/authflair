@@ -10,3 +10,4 @@ wrangler.production.jsonc
 *.zip
 playwright-report/
 test-results/
+.secrets/
