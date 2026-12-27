@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { requireScope, requireSudo, type App, type Principal } from '../app.ts';
+import { requireAdminAccess, requireScope, requireSudo, type App, type Principal } from '../app.ts';
 import { likePattern, paginate, type DB, type ListQuery, type SqlValue } from '../db.ts';
 import { inUse, invalid, iso, notFound } from '../util.ts';
 import { audit } from './audit.ts';
@@ -64,6 +64,12 @@ export function listGroups(db: DB, query: ListQuery) {
   );
 }
 
+/** What apps learn about a group's members changes with it, so a group with admins in it takes the permission to act on admins. */
+function protectAdminsIn(db: DB, principal: Principal, groupId: string): void {
+  requireSudo(principal);
+  if (db.get('SELECT 1 FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? AND u.is_admin = 1', groupId)) requireAdminAccess(principal);
+}
+
 export function createGroup(app: App, principal: Principal, input: z.output<typeof createGroupSchema>): GroupDto {
   requireSudo(principal);
   const id = crypto.randomUUID();
@@ -79,7 +85,7 @@ export function createGroup(app: App, principal: Principal, input: z.output<type
 }
 
 export function updateGroup(app: App, principal: Principal, id: string, input: z.output<typeof updateGroupSchema>): GroupDto {
-  requireSudo(principal);
+  protectAdminsIn(app.db, principal, id);
   app.db.tx(() => {
     const row = getGroupRow(app.db, id);
     if (!row) throw notFound('Group');
@@ -95,7 +101,7 @@ export function updateGroup(app: App, principal: Principal, id: string, input: z
 }
 
 export function deleteGroup(app: App, principal: Principal, id: string): void {
-  requireSudo(principal);
+  protectAdminsIn(app.db, principal, id);
   app.db.tx(() => {
     const row = getGroupRow(app.db, id);
     if (!row) throw notFound('Group');
@@ -162,8 +168,8 @@ export function setClaims(app: App, principal: Principal, type: 'user' | 'group'
   const { db } = app;
   const user = type === 'user' ? getUserRow(db, id) : undefined;
   if (type === 'user' ? !user : !getGroupRow(db, id)) throw notFound(type === 'user' ? 'User' : 'Group');
-  requireSudo(principal);
   if (user) protectAdmin(principal, user);
+  else protectAdminsIn(db, principal, id);
   const seen = new Set<string>();
   for (const { key } of claims) {
     if (isReservedClaim(key)) throw invalid(`The claim "${key}" is reserved`);

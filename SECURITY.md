@@ -21,13 +21,15 @@ Only test against an instance you run yourself.
 |---|---|---|
 | Nothing | See the sign-in page and the public keys | Store data on the server, apart from short-lived, capped device codes |
 | A normal account | Sign in to apps they have access to, edit their name and picture | Change their username or email, or see other accounts |
-| A stolen session cookie | Sign in to apps that user already allowed until the session ends (an hour by default) | Add passkeys, create API keys, get offline access or change anything as an admin, all of which need a passkey used in the last 15 minutes |
+| A stolen session cookie | Sign in to apps that user already allowed until the session ends (an hour by default) | Allow new apps, add passkeys, create API keys, get offline access or change anything as an admin, all of which need a passkey used in the last 15 minutes. For apps set to always ask for the passkey, it has to be used for that very sign-in |
 | An API key | Use the permissions it was given | Create other keys, or act on admins without the extra permission |
 | An admin's session, outside `ADMIN_NETWORKS` | Sign in to apps as that admin | Administer anything |
 
 ## Known limits
 
 - Whoever controls the Cloudflare account, or can push to the branch that deploys, controls the server.
+- With automatic updates on, a malicious release of a dependency that nobody notices within three days (one day if it fixes a vulnerability) gets
+  deployed. Seven packages and what they depend on end up in the server and the interface. The job with the Cloudflare token runs none of them.
 - Someone with a signup link can pick a username that exists in one of your apps but not here. Only give signup links to people you trust.
 - Many networks together can temporarily use up the slots for "approve on another device" and device codes. Signing in with a passkey still works.
 - All requests go through one Durable Object. It is made for households and small groups, not for thousands of users.

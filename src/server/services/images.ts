@@ -1,5 +1,5 @@
 import type { App, Principal } from '../app.ts';
-import { requireSudo } from '../app.ts';
+import { confirm, requireSudo } from '../app.ts';
 import { ApiError, fromUtf8, notFound } from '../util.ts';
 import { getClientRow, type ClientRow } from './clients.ts';
 import { getUserRow, type UserRow } from './users.ts';
@@ -43,6 +43,20 @@ async function readImage(request: Request, allowSvg: boolean): Promise<{ bytes: 
   return { bytes, type };
 }
 
+/** The caller can lose their permission while the upload runs. Then there is no image at all instead of one they were no longer allowed to set. */
+async function store(app: App, principal: Principal, key: string, bytes: Uint8Array, record: (stored: boolean) => void): Promise<void> {
+  confirm(principal);
+  await app.env.IMAGES.put(key, bytes);
+  try {
+    confirm(principal);
+  } catch (error) {
+    record(false);
+    await app.env.IMAGES.delete(key);
+    throw error;
+  }
+  record(true);
+}
+
 /** Images come from users, so they are served in a way that can't run anything, even when opened directly. */
 function imageResponse(body: BodyInit | null, type: string): Response {
   return new Response(body, {
@@ -72,11 +86,11 @@ export async function getProfilePicture(app: App, userId: string): Promise<Respo
   return object ? imageResponse(object.body, user.picture_type!) : imageResponse(initialsPicture(user), 'image/svg+xml');
 }
 
-export async function setProfilePicture(app: App, userId: string, request: Request): Promise<void> {
+export async function setProfilePicture(app: App, principal: Principal, userId: string, request: Request): Promise<void> {
   if (!getUserRow(app.db, userId)) throw notFound('User');
   const { bytes, type } = await readImage(request, false);
-  await app.env.IMAGES.put(`profile/${userId}`, bytes);
-  app.db.run('UPDATE users SET picture_type = ?, picture_version = picture_version + 1 WHERE id = ?', type, userId);
+  await store(app, principal, `profile/${userId}`, bytes, (stored) =>
+    app.db.run('UPDATE users SET picture_type = ?, picture_version = picture_version + 1 WHERE id = ?', stored ? type : null, userId));
 }
 
 export async function deleteProfilePicture(app: App, userId: string): Promise<void> {
@@ -100,8 +114,8 @@ export async function setClientLogo(app: App, principal: Principal, clientId: st
   requireSudo(principal);
   if (!getClientRow(app.db, clientId)) throw notFound('App');
   const { bytes, type } = await readImage(request, true);
-  await app.env.IMAGES.put(`client/${clientId}/${variant}`, bytes);
-  app.db.run(`UPDATE clients SET ${column(variant)} = ?, logo_version = logo_version + 1 WHERE id = ?`, type, clientId);
+  await store(app, principal, `client/${clientId}/${variant}`, bytes, (stored) =>
+    app.db.run(`UPDATE clients SET ${column(variant)} = ?, logo_version = logo_version + 1 WHERE id = ?`, stored ? type : null, clientId));
 }
 
 export async function deleteClientLogo(app: App, principal: Principal, clientId: string, variant: LogoVariant): Promise<void> {

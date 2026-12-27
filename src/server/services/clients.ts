@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { requireSudo, type App, type Principal } from '../app.ts';
+import { confirm, requireSudo, type App, type Principal } from '../app.ts';
 import { likePattern, paginate, type DB, type ListQuery, type SqlValue } from '../db.ts';
 import { validateCallbackPattern } from '../oidc/redirect.ts';
 import { ApiError, hash, invalid, iso, isoOrNull, notFound, randomToken } from '../util.ts';
@@ -178,9 +178,11 @@ export async function createClient(app: App, principal: Principal, input: z.outp
   const id = input.id ?? crypto.randomUUID();
   const secret = input.isPublic ? undefined : await newSecret(id);
   db.tx(() => {
+    confirm(principal);
     if (getClientRow(db, id)) throw new ApiError(409, 'client_id_already_exists', 'This client ID is already in use');
     db.run('INSERT INTO clients (id, name, created_at) VALUES (?, ?, ?)', id, input.name, Date.now());
-    save(db, id, input);
+    // Few apps need device codes, and anyone who knows a public app's ID could send people approval links for it.
+    save(db, id, { ...input, deviceCodeEnabled: input.deviceCodeEnabled ?? false });
     if (secret) insertSecret(db, secret.row);
     audit(db, 'CLIENT_CREATED', principal.meta, null, { clientID: id, clientName: input.name }, principal);
   });
@@ -266,6 +268,7 @@ export async function createSecret(app: App, principal: Principal, clientId: str
   if (expiresAt !== null && expiresAt <= Date.now()) throw invalid('The expiry date must be in the future');
   const secret = await newSecret(clientId, input.secret, expiresAt);
   app.db.tx(() => {
+    confirm(principal);
     const client = getClientRow(app.db, clientId);
     if (!client) throw notFound('App');
     if (client.is_public) throw invalid('A public app can’t have a secret');

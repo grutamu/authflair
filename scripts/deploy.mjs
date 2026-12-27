@@ -47,8 +47,9 @@ const bucket = `${name}-images`;
 const version = spawnSync('git', ['rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8' }).stdout.trim() || 'unknown';
 const notice = 'This is the test site. Nothing here affects your real accounts.';
 
-function run(args, { capture = false, allowFailure = false } = {}) {
-  const result = spawnSync('npx', args, { stdio: capture ? ['inherit', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8' });
+function run([tool, ...args], { capture = false, allowFailure = false } = {}) {
+  // By path, so that no other package can put its own program under the same name.
+  const result = spawnSync(process.execPath, [`node_modules/${tool}/bin/${tool}.js`, ...args], { stdio: capture ? ['inherit', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8' });
   if (result.status !== 0 && !allowFailure) {
     if (capture) console.error(result.stdout, result.stderr);
     process.exit(result.status ?? 1);
@@ -56,7 +57,7 @@ function run(args, { capture = false, allowFailure = false } = {}) {
   return { ok: result.status === 0, output: `${result.stdout ?? ''}${result.stderr ?? ''}` };
 }
 
-// CI builds in an earlier step, which doesn't get the Cloudflare token.
+// CI builds in another job, which doesn't get the Cloudflare token.
 if (!values.prebuilt) run(['vite', 'build']);
 
 // Wrangler reads bucket names only from the config file.

@@ -49,7 +49,8 @@ export function InteractionPage({ id }: { id: string }) {
   const [error, setError] = useState('');
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   // Every answer returns the request under a new ID.
-  const path = `/api/oidc/interactions/${encodeURIComponent(interaction?.id ?? id)}`;
+  const pathOf = (current: string) => `/api/oidc/interactions/${encodeURIComponent(current)}`;
+  const path = pathOf(interaction?.id ?? id);
   /** Leaves the page, because the server answers the app through a redirect. */
   const finish = (current: string) => location.assign(`/authorize?interaction=${encodeURIComponent(current)}`);
 
@@ -58,7 +59,7 @@ export function InteractionPage({ id }: { id: string }) {
     setChosen(new Set(next.scopes));
     setInteraction(next);
   };
-  const reload = async () => show(await api<Interaction>('GET', path));
+  const reload = async (current?: string) => show(await api<Interaction>('GET', current ? pathOf(current) : path));
   const answer = async (body: unknown) => show(await api<Interaction>('POST', path, body));
   const deny = async () => {
     finish((await api<Interaction>('POST', path, { action: 'deny' })).id);
@@ -77,7 +78,7 @@ export function InteractionPage({ id }: { id: string }) {
 
   switch (step) {
     case 'login':
-      return <Badge title={`Sign in to ${client.name}`} pins={pins}><SignIn onDone={async () => { await refreshState(); await reload(); }} /></Badge>;
+      return <Badge title={`Sign in to ${client.name}`} pins={pins}><SignIn interaction={interaction.id} onDone={async (proven) => { await refreshState(); await reload(proven); }} /></Badge>;
     case 'select_account':
       return (
         <Badge title={`Continue to ${client.name}`} pins={pins}>
@@ -92,7 +93,7 @@ export function InteractionPage({ id }: { id: string }) {
           <p>{client.name} needs you to use your passkey again.</p>
           {failure}
           {hasPasskey
-            ? <Action class="primary wide" onError={setError} run={async () => { await reauthenticate(); await reload(); }}>Use passkey</Action>
+            ? <Action class="primary wide" onError={setError} run={async () => reload(await reauthenticate(interaction.id))}>Use passkey</Action>
             : <p>You don’t have a passkey yet. <Link href={`/add-passkey?next=${encodeURIComponent(`/interaction/${interaction.id}`)}`}>Add one to continue</Link></p>}
           <div class="alternatives">{otherAccount}<Action class="link" onError={setError} run={deny}>Cancel</Action></div>
         </Badge>

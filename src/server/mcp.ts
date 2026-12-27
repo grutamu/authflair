@@ -1,12 +1,12 @@
 /** Stateless MCP endpoint (Streamable HTTP, JSON responses) that lets an assistant administrate Authflair with an API key. */
 import { z } from 'zod';
-import { requireScope, requireSudo, type App, type Principal } from './app.ts';
+import { requireScope, type App, type Principal } from './app.ts';
 import type { Scope } from '../shared/scopes.ts';
 import { readJson, toApiError, type Ctx } from './http.ts';
 import * as access from './services/access.ts';
-import { AUDIT_EVENTS, listAuditLogs } from './services/audit.ts';
+import { AUDIT_EVENTS, changeSettings, listAuditLogs } from './services/audit.ts';
 import * as clients from './services/clients.ts';
-import { CONFIG_KEYS, listConfig, updateConfig } from './services/config.ts';
+import { CONFIG_KEYS, listConfig } from './services/config.ts';
 import * as groups from './services/groups.ts';
 import { listSessions, revokeAllSessions, revokeSession } from './services/sessions.ts';
 import * as users from './services/users.ts';
@@ -80,11 +80,7 @@ const TOOLS: Tool[] = [
 
   tool('search_audit_logs', 'read', 'audit-logs:read', 'Search the audit log, newest first.', list.extend({ userId: z.string().optional(), event: z.enum(AUDIT_EVENTS).optional(), clientName: z.string().optional() }), (app, _p, { userId, event, clientName, ...q }) => listAuditLogs(app.db, q, { userId, event, clientName })),
   tool('get_application_configuration', 'read', 'config:read', 'Read all settings.', z.object({}), (app) => listConfig(app.db, true)),
-  tool('update_application_configuration', 'write', 'config:write', `Change settings. Values are strings. Keys: ${CONFIG_KEYS.join(', ')}.`, z.object({ settings: z.record(z.string(), z.string()) }), (app, p, q) => {
-    requireSudo(p);
-    updateConfig(app.db, q.settings);
-    return listConfig(app.db, true);
-  }),
+  tool('update_application_configuration', 'write', 'config:write', `Change settings. Values are strings. Keys: ${CONFIG_KEYS.join(', ')}.`, z.object({ settings: z.record(z.string(), z.string()) }), (app, p, q) => changeSettings(app, p, q.settings)),
 ];
 
 function protect(app: App, principal: Principal, userId: string): void {

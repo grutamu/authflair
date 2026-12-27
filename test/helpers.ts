@@ -139,14 +139,15 @@ export async function registerPasskey(browser: Browser, counts = true): Promise<
   return passkey;
 }
 
-export async function signIn(browser: Browser, passkey: Passkey, query = '') {
+export async function signIn(browser: Browser, passkey: Passkey, query = '', interaction?: string) {
   const { sessionId, options } = await browser.post('/api/webauthn/login/start');
-  return browser.post(`/api/webauthn/login/finish${query}`, { sessionId, response: await passkey.authenticate(options) });
+  return browser.post(`/api/webauthn/login/finish${query}`, { sessionId, response: await passkey.authenticate(options), interaction });
 }
 
-export async function reauthenticate(browser: Browser, passkey: Passkey) {
+/** With `interaction`, the passkey is used for that sign-in request, and its new ID is returned. */
+export async function reauthenticate(browser: Browser, passkey: Passkey, interaction?: string): Promise<string | undefined> {
   const { sessionId, options } = await browser.post('/api/webauthn/reauthenticate/start');
-  await browser.post('/api/webauthn/reauthenticate/finish', { sessionId, response: await passkey.authenticate(options) });
+  return (await browser.post('/api/webauthn/reauthenticate/finish', { sessionId, response: await passkey.authenticate(options), interaction }))?.interaction;
 }
 
 export interface Person {

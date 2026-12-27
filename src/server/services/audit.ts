@@ -1,7 +1,7 @@
-import type { Principal } from '../app.ts';
+import { requireSudo, type App, type Principal } from '../app.ts';
 import { likePattern, paginate, type DB, type ListQuery, type SqlValue } from '../db.ts';
 import { DAY, deviceName, iso, type Meta } from '../util.ts';
-import { getConfig } from './config.ts';
+import { getConfig, listConfig, updateConfig } from './config.ts';
 
 export const AUDIT_EVENTS = [
   'SIGN_IN', 'TOKEN_SIGN_IN', 'REMOTE_SIGN_IN', 'ACCOUNT_CREATED', 'CLIENT_AUTHORIZATION', 'NEW_CLIENT_AUTHORIZATION',
@@ -99,4 +99,14 @@ export const auditFilterValues = (db: DB) => ({
 
 export function pruneAuditLogs(db: DB): void {
   db.run('DELETE FROM audit_logs WHERE created_at < ?', Date.now() - Number(getConfig(db, 'auditLogRetentionDays')) * DAY);
+}
+
+/** Used by the REST API and the MCP endpoint alike, so neither can change settings without a trace. */
+export function changeSettings(app: App, principal: Principal, input: unknown) {
+  requireSudo(principal);
+  app.db.tx(() => {
+    updateConfig(app.db, input);
+    audit(app.db, 'CONFIG_UPDATED', principal.meta, null, { keys: Object.keys(input as object).join(', ').slice(0, 500) }, principal);
+  });
+  return listConfig(app.db, true);
 }

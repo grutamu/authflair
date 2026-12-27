@@ -1,15 +1,15 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import { z } from 'zod';
-import { requireAdminAccess, requireSudo, type App, type Principal } from './app.ts';
+import { confirm, requireAdminAccess, type App, type Principal } from './app.ts';
 import type { Scope } from '../shared/scopes.ts';
-import { assertSameOrigin, authorize, listQuery, newRouter, readCookie, readFields, readJson, SESSION_COOKIE, sessionPrincipal, setCookie, type Ctx } from './http.ts';
+import { assertSameOrigin, authorize, BROWSER_COOKIE, listQuery, newRouter, readCookie, readFields, readJson, SESSION_COOKIE, sessionPrincipal, setCookie, type Ctx } from './http.ts';
 import { importData } from './importer.ts';
-import { answerInteraction, decideDeviceCode, getInteraction, inspectDeviceCode } from './oidc/authorize.ts';
+import { answerInteraction, decideDeviceCode, getInteraction, inspectDeviceCode, recordProof } from './oidc/authorize.ts';
 import { browserOf } from './oidc/routes.ts';
 import * as access from './services/access.ts';
-import { audit, auditFilterValues, listAuditLogs } from './services/audit.ts';
+import { audit, auditFilterValues, changeSettings, listAuditLogs } from './services/audit.ts';
 import * as clients from './services/clients.ts';
-import { listConfig, updateConfig } from './services/config.ts';
+import { listConfig } from './services/config.ts';
 import * as groups from './services/groups.ts';
 import * as images from './services/images.ts';
 import * as passkeys from './services/passkeys.ts';
@@ -61,10 +61,14 @@ export function apiRoutes(app: App) {
 
   // Signing in
 
-  const signedIn = (c: Ctx, result: { user: users.UserRow; session: { token: string; maxAge: number | undefined } }) => {
+  const signedIn = (c: Ctx, result: { user: users.UserRow; session: { token: string; maxAge: number | undefined } }, extra?: object) => {
     setCookie(c, app, SESSION_COOKIE, result.session.token, result.session.maxAge);
-    return c.json(users.userDto(db, result.user));
+    return c.json({ ...users.userDto(db, result.user), ...extra });
   };
+  /** `interaction` is the app's sign-in request the passkey was used for, if there is one. */
+  type PasskeyAnswer = { sessionId: string; response: AuthenticationResponseJSON; interaction?: unknown };
+  const proofFor = async (c: Ctx, body: PasskeyAnswer, sessionId: string) =>
+    typeof body?.interaction === 'string' ? { interaction: await recordProof(app, body.interaction, readCookie(c, app, BROWSER_COOKIE), sessionId) } : undefined;
   const remember = (c: Ctx) => c.req.query('remember') !== 'false';
 
   router.get('/api/session', async (c) => {
@@ -85,8 +89,9 @@ export function apiRoutes(app: App) {
   });
   router.post('/api/webauthn/login/finish', async (c) => {
     limit(c, 'login', 30);
-    const body = (await readJson(c)) as { sessionId: string; response: AuthenticationResponseJSON };
-    return signedIn(c, await passkeys.finishLogin(app, c.var.meta, String(body?.sessionId), body?.response, remember(c)));
+    const body = ((await readJson(c)) ?? {}) as PasskeyAnswer;
+    const result = await passkeys.finishLogin(app, c.var.meta, String(body?.sessionId), body?.response, remember(c));
+    return signedIn(c, result, await proofFor(c, body, result.session.id));
   });
   router.post('/api/one-time-access-token', async (c) => {
     limit(c, 'login-code', 10);
@@ -103,8 +108,9 @@ export function apiRoutes(app: App) {
   session('POST', '/api/webauthn/reauthenticate/start', (_c, p) => passkeys.startReauthentication(app, p));
   session('POST', '/api/webauthn/reauthenticate/finish', async (c, p) => {
     limit(c, 'login', 30);
-    const body = (await readJson(c)) as { sessionId: string; response: AuthenticationResponseJSON };
+    const body = ((await readJson(c)) ?? {}) as PasskeyAnswer;
     await passkeys.finishReauthentication(app, p, String(body?.sessionId), body?.response);
+    return proofFor(c, body, p.session!.id);
   });
   session('POST', '/api/webauthn/register/start', (_c, p) => passkeys.startRegistration(app, p));
   session('POST', '/api/webauthn/register/finish', async (c, p) => {
@@ -191,7 +197,7 @@ export function apiRoutes(app: App) {
 
   on('GET', '/api/users/me', 'account:read', (_c, p) => users.userDto(db, p.user));
   on(['PUT', 'PATCH'], '/api/users/me', 'account:write', async (c, p) => users.updateOwnProfile(app, p, users.profileSchema.parse(await readFields(c))));
-  on('PUT', '/api/users/me/profile-picture', 'account:write', (c, p) => images.setProfilePicture(app, p.user.id, c.req.raw));
+  on('PUT', '/api/users/me/profile-picture', 'account:write', (c, p) => images.setProfilePicture(app, p, p.user.id, c.req.raw));
   on('DELETE', '/api/users/me/profile-picture', 'account:write', (_c, p) => images.deleteProfilePicture(app, p.user.id));
   on('GET', '/api/users/me/clients', 'account:apps', (c, p) => clients.listAccessibleClients(db, p.user.id, listQuery(c)));
   on('GET', '/api/users/me/authorized-clients', 'account:apps', (c, p) => clients.listAuthorizedClients(db, p.user.id, listQuery(c)));
@@ -254,7 +260,7 @@ export function apiRoutes(app: App) {
   on('GET', '/api/admin/custom-claims/suggestions', 'users:read', () => groups.claimNames(db));
   on('PUT', '/api/admin/users/:id/profile-picture', 'users:write', (c, p) => {
     users.protectAdmin(p, users.getUserRow(db, userId(c))!);
-    return images.setProfilePicture(app, param(c), c.req.raw);
+    return images.setProfilePicture(app, p, param(c), c.req.raw);
   });
   on('DELETE', '/api/admin/users/:id/profile-picture', 'users:write', (c, p) => {
     users.protectAdmin(p, users.getUserRow(db, userId(c))!);
@@ -298,15 +304,11 @@ export function apiRoutes(app: App) {
   router.get('/api/application-configuration', (c) => c.json(listConfig(db, false)));
   on('GET', '/api/admin/application-configuration', 'config:read', () => listConfig(db, true));
   on(['PUT', 'PATCH'], '/api/admin/application-configuration', 'config:write', async (c, p) => {
-    requireSudo(p);
-    const input = await readJson(c);
-    updateConfig(db, input);
-    audit(db, 'CONFIG_UPDATED', p.meta, null, { keys: Object.keys(input as object).join(', ').slice(0, 500) }, p);
-    return listConfig(db, true);
+    return changeSettings(app, p, await readJson(c));
   });
   on('POST', '/api/admin/signing-keys/rotate', 'config:write', async (_c, p) => {
     requireAdminAccess(p);
-    await app.keys.rotate();
+    await app.keys.rotate(() => confirm(p));
     audit(db, 'SIGNING_KEY_ROTATED', p.meta, null, {}, p);
   });
   return router;

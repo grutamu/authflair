@@ -1,6 +1,6 @@
 /** Ways to get in without a passkey: login codes, signup links, signing in from another device, first setup, and API keys. */
 import { z } from 'zod';
-import { requireAdminAccess, requireScope, requireSudo, type App, type Principal } from '../app.ts';
+import { confirm, requireAdminAccess, requireScope, requireSudo, type App, type Principal } from '../app.ts';
 import type { DB } from '../db.ts';
 import { ACCOUNT_SCOPES, ADMIN_SCOPES, SESSION_SCOPES, type Scope } from '../../shared/scopes.ts';
 import {
@@ -33,9 +33,10 @@ export const ttlSchema = z.union([z.number().positive(), z.string()]).transform(
 
 const LOGIN_CODE_LENGTH = 16;
 
-async function storeLoginCode(db: DB, userId: string, ttl: number, forbidAdmin: boolean): Promise<string> {
+async function storeLoginCode(db: DB, userId: string, ttl: number, forbidAdmin: boolean, beforeWrite?: () => void): Promise<string> {
   const code = randomCode(LOGIN_CODE_LENGTH);
   const codeHash = await hash(code);
+  beforeWrite?.();
   db.run('INSERT INTO login_codes (code_hash, user_id, forbid_admin, expires_at) VALUES (?, ?, ?, ?)', codeHash, userId, forbidAdmin ? 1 : 0, Date.now() + ttl);
   return formatCode(code);
 }
@@ -46,7 +47,7 @@ export async function createLoginCode(app: App, principal: Principal, userId: st
   if (user.is_admin) requireAdminAccess(principal);
   else requireSudo(principal);
   // The code must not turn into admin access if the user is promoted before they use it.
-  const token = await storeLoginCode(app.db, userId, ttl, !user.is_admin);
+  const token = await storeLoginCode(app.db, userId, ttl, !user.is_admin, () => confirm(principal));
   audit(app.db, 'LOGIN_CODE_CREATED', principal.meta, user, { delivery: 'link' }, principal);
   return { token, url: `${app.issuer}/lc/${token}`, expiresAt: iso(Date.now() + ttl) };
 }
@@ -146,6 +147,7 @@ export async function createSignupToken(app: App, principal: Principal, input: z
   const id = crypto.randomUUID();
   const now = Date.now();
   const tokenHash = await hash(token);
+  confirm(principal);
   db.run(
     'INSERT INTO signup_tokens (id, token_hash, prefix, usage_limit, group_ids, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     id, tokenHash, token.slice(0, 4), input.usageLimit, JSON.stringify(input.userGroupIds), now + input.ttl, now,
@@ -353,6 +355,7 @@ export async function createApiKey(app: App, principal: Principal, input: z.outp
   const keyHash = await hash(token);
   const id = crypto.randomUUID();
   db.tx(() => {
+    confirm(principal);
     if (listApiKeys(db, user.id).length >= MAX_API_KEYS) throw invalid(`You can have at most ${MAX_API_KEYS} API keys`);
     db.run(
       'INSERT INTO api_keys (id, user_id, name, description, key_hash, scopes, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -383,6 +386,7 @@ export async function renewApiKey(app: App, principal: Principal, id: string, in
   const token = newApiKey();
   const keyHash = await hash(token);
   db.tx(() => {
+    confirm(principal);
     const row = apiKeyRow(db, user.id, id);
     const graceEnd = Math.min(Date.now() + input.gracePeriodHours * HOUR, row.expires_at);
     const keepOld = graceEnd > Date.now();
@@ -404,14 +408,20 @@ export function revokeApiKey(app: App, principal: Principal, id: string): void {
 export async function authenticateApiKey(app: App, key: string, meta: Meta): Promise<Principal> {
   const { db } = app;
   const keyHash = await hash(key);
-  const now = Date.now();
-  const row = db.get<ApiKeyRow>(
-    'SELECT * FROM api_keys WHERE (key_hash = ?1 AND expires_at > ?2) OR (previous_hash = ?1 AND previous_expires_at > ?2)', keyHash, now,
-  );
-  const user = row && getUserRow(db, row.user_id);
-  if (!row || !user || user.disabled) throw new ApiError(401, 'invalid_api_key', 'The API key is invalid or has expired');
-  if (now - (row.last_used_at ?? 0) > 5 * MINUTE) db.run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', now, row.id);
-  const held = new Set<string>(JSON.parse(row.scopes) as string[]);
-  // Permissions are re-checked against the user's current role, so demoting an admin also demotes their keys.
-  return { kind: 'api_key', user, scopes: new Set(roleScopes(app, user, meta).filter((scope) => held.has(scope))), adminElsewhere: isAdminElsewhere(app, user, meta), meta };
+  // Permissions follow the user's current role, so demoting an admin also demotes their keys.
+  const load = () => {
+    const now = Date.now();
+    const row = db.get<ApiKeyRow>(
+      'SELECT * FROM api_keys WHERE (key_hash = ?1 AND expires_at > ?2) OR (previous_hash = ?1 AND previous_expires_at > ?2)', keyHash, now,
+    );
+    const user = row && getUserRow(db, row.user_id);
+    if (!row || !user || user.disabled) return undefined;
+    const held = new Set<string>(JSON.parse(row.scopes) as string[]);
+    return { row, user, scopes: new Set(roleScopes(app, user, meta).filter((scope) => held.has(scope))) };
+  };
+  const found = load();
+  if (!found) throw new ApiError(401, 'invalid_api_key', 'The API key is invalid or has expired');
+  const { row, user, scopes } = found;
+  if (Date.now() - (row.last_used_at ?? 0) > 5 * MINUTE) db.run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', Date.now(), row.id);
+  return { kind: 'api_key', user, scopes, adminElsewhere: isAdminElsewhere(app, user, meta), meta, used: new Set(), reload: load };
 }

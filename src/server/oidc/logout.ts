@@ -13,7 +13,8 @@ export async function handleEndSession(app: App, params: URLSearchParams, princi
   const audience = Array.isArray(claims?.aud) ? claims.aud[0] : claims?.aud;
   const clientId = params.get('client_id');
   const trusted = claims?.type === 'id-token' && audience !== undefined && (!clientId || clientId === audience);
-  const client = trusted ? getClientRow(app.db, audience) : undefined;
+  const found = trusted ? getClientRow(app.db, audience) : undefined;
+  const client = found && !found.disabled ? found : undefined;
 
   if (principal?.session && (!client || claims?.sub !== principal.user.id)) return { location: '/logout', signedOut: false };
   if (principal?.session) revokeSession(app, principal, principal.user.id, principal.session.id);

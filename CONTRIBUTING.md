@@ -26,7 +26,8 @@ If Playwright's own browser doesn't run on your system, set `CHROMIUM` to the pa
 ## Things to know
 
 - **Requests interleave at every `await`.** Check and consume anything single-use inside one `db.tx()`, or in a single SQL statement.
-- **Permissions are looked up after the request body arrived**, and again wherever a user or grant is used. Don't carry them across a slow step.
+- **Permissions are looked up after the request body arrived**, and again wherever a user or grant is used. If anything is awaited after that,
+  call `confirm(principal)` right before writing.
 - **Strangers must not be able to write to the database.** State for people who aren't signed in goes into a sealed token, see `src/server/seal.ts`.
 - **A security fix needs a test that fails without it.**
 - API paths and field names follow Pocket ID, so its tools keep working. Don't rename them.

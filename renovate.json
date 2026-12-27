@@ -4,7 +4,7 @@
   "description": [
     "This is a sign-in server, so updates must not wait for a person. Minor and patch updates merge on their own once CI passes, which includes a",
     "browser walkthrough, and CI then deploys them. New releases have to be 3 days old first, because malicious ones are usually found within days.",
-    "Security fixes skip that wait. Major updates stay open for a review."
+    "Security fixes only wait one day, and .npmrc applies the same minimum to indirect dependencies. Major updates stay open for a review."
   ],
   "timezone": "America/Chicago",
   "labels": ["renovate"],
@@ -17,7 +17,7 @@
   "vulnerabilityAlerts": {
     "enabled": true,
     "labels": ["renovate", "security"],
-    "minimumReleaseAge": null,
+    "minimumReleaseAge": "1 day",
     "schedule": ["at any time"],
     "automerge": true
   },

@@ -27,7 +27,7 @@ async function afterSignIn(next: string) {
 type Method = 'passkey' | 'code' | 'device';
 
 /** All ways to sign in. Used on its own page and inside an app's sign-in request. */
-export function SignIn({ onDone }: { onDone: () => unknown }) {
+export function SignIn({ onDone, interaction }: { onDone: (interaction?: string) => unknown; interaction?: string }) {
   const { config } = useAppState();
   const [method, setMethod] = useState<Method>('passkey');
   const [remember, setRemember] = useState(true);
@@ -40,7 +40,7 @@ export function SignIn({ onDone }: { onDone: () => unknown }) {
     <>
       {error && <Notice kind="error">{error}</Notice>}
       {method === 'passkey' && (
-        <Action class="primary wide" onError={setError} run={async () => { await signInWithPasskey(remember); await onDone(); }}>Sign in with a passkey</Action>
+        <Action class="primary wide" onError={setError} run={async () => { await onDone(await signInWithPasskey(remember, interaction)); }}>Sign in with a passkey</Action>
       )}
       {method === 'code' && (
         <Form submit="Sign in" run={async (data) => { await api('POST', `/api/one-time-access-token?remember=${remember}`, { token: data.get('code') }); await onDone(); }}>
