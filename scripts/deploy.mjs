@@ -16,6 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { parseArgs } from 'node:util';
 
 const { values, positionals } = parseArgs({
@@ -31,6 +32,15 @@ const { name, route, update } = values;
 if (route !== undefined && !route.startsWith('/')) {
   console.error('--route needs a path, such as --route "/*"');
   process.exit(2);
+}
+// The server refuses to start with a list it can't read, so a typo must not get that far.
+for (const entry of (process.env.ADMIN_NETWORKS ?? '').split(',').map((part) => part.trim()).filter(Boolean)) {
+  const [address, length, rest] = entry.split('/');
+  const version = isIP(address);
+  if (!version || rest !== undefined || (length !== undefined && !(/^\d+$/.test(length) && Number(length) <= (version === 4 ? 32 : 128)))) {
+    console.error(`ADMIN_NETWORKS contains "${entry}", which is not an address or a range such as 203.0.113.7 or 2001:db8::/56`);
+    process.exit(2);
+  }
 }
 const dryRun = values['dry-run'];
 const bucket = `${name}-images`;

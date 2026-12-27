@@ -93,7 +93,7 @@ export function oidcRoutes(app: App) {
     limit(c, 'health', 60);
     const token = await app.keys.sign({ iss: app.issuer, exp: Math.floor(Date.now() / 1000) + 60 }, 'health');
     const checks = {
-      storage: isSetUp(app.db),
+      accounts: isSetUp(app.db),
       signing: await app.keys.verify(token, app.issuer, 'health').then(() => true, () => false),
       passkeys: (await startLogin(app)).options.rpId === app.rpId,
     };

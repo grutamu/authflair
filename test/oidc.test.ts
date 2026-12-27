@@ -26,7 +26,7 @@ describe('discovery', () => {
   it('tests itself', async () => {
     const response = await admin.browser.fetch('/.well-known/authflair-health');
     const body = (await response.json()) as { checks: Record<string, boolean> };
-    expect(body.checks).toMatchObject({ storage: true, signing: true, passkeys: true });
+    expect(body.checks).toMatchObject({ accounts: true, signing: true, passkeys: true });
     await sql(`UPDATE signing_keys SET private_jwk = 'AAAA'`);
     await evictDurableObject(stub());
     const broken = await admin.browser.fetch('/.well-known/authflair-health');
