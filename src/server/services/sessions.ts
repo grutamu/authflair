@@ -143,8 +143,8 @@ export function revokeSession(app: App, principal: Principal, userId: string, se
 export function revokeAllSessions(app: App, principal: Principal, userId: string, exceptId?: string): void {
   const ids = app.db.all<{ id: string }>('SELECT id FROM sessions WHERE user_id = ?', userId).map((s) => s.id).filter((id) => id !== exceptId);
   endSessions(app.db, ids);
-  if (exceptId) app.db.run('DELETE FROM grants WHERE user_id = ? AND session_id IS NOT ?', userId, exceptId);
-  else revokeAllGrants(app.db, userId);
+  // By user and not by session, because what was approved in a session can outlive it.
+  revokeAllGrants(app.db, userId, exceptId);
   const subject = app.db.get<{ id: string; username: string }>('SELECT id, username FROM users WHERE id = ?', userId);
   if (!subject) throw notFound('User');
   audit(app.db, 'SESSION_REVOKED', principal.meta, subject, { sessionCount: String(ids.length) }, principal);
@@ -160,8 +160,6 @@ export function cutOffUser(db: DB, userId: string): void {
   });
 }
 
-function revokeAllGrants(db: DB, userId: string): void {
-  db.run('DELETE FROM auth_codes WHERE user_id = ?', userId);
-  db.run('DELETE FROM device_codes WHERE user_id = ?', userId);
-  db.run('DELETE FROM grants WHERE user_id = ?', userId);
+function revokeAllGrants(db: DB, userId: string, exceptSession = ''): void {
+  for (const table of ['auth_codes', 'device_codes', 'grants']) db.run(`DELETE FROM ${table} WHERE user_id = ? AND session_id IS NOT ?`, userId, exceptSession);
 }

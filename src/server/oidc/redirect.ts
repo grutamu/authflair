@@ -76,5 +76,6 @@ export function matchCallbackUrl(registered: string[], input: string): boolean {
     const parts = split(input);
     if (!parts || (parts.path || '/') !== url.pathname || /%2e|%2f|%5c/i.test(parts.path)) return false;
   }
-  return registered.some((entry) => entry.includes('*') && matchesPattern(entry, input));
+  // Imported apps can have patterns that nobody could save here, because they would match domains of strangers.
+  return registered.some((entry) => entry.includes('*') && !validateCallbackPattern(entry) && matchesPattern(entry, input));
 }

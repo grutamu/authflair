@@ -4,6 +4,7 @@ import { App } from './app.ts';
 import type { Env } from './env.ts';
 import { cookieValue, errorResponse, newRouter, SESSION_COOKIE, type Ctx } from './http.ts';
 import { handleMcp } from './mcp.ts';
+import { inNetworks, parseNetworks } from './network.ts';
 import { oidcRoutes } from './oidc/routes.ts';
 import { authenticateApiKey } from './services/access.ts';
 import { pruneAuditLogs } from './services/audit.ts';
@@ -120,13 +121,14 @@ async function readBody(request: Request, limit: number): Promise<Uint8Array<Arr
 }
 
 /** Adds whether the page and its script are really there. A missing file would come back as the page itself. */
-async function health(env: Env, server: Response): Promise<Response> {
+async function health(env: Env, server: Response, ip: string): Promise<Response> {
   const asset = (path: string) => env.ASSETS.fetch(new URL(path, env.APP_URL));
   const script = /src="(\/assets\/[^"]+\.js)"/.exec(await (await asset('/')).text())?.[1];
   const page = script !== undefined && ((await asset(script)).headers.get('content-type') ?? '').includes('javascript');
   const checks: Record<string, boolean> = server.ok ? { ...((await server.json()) as Record<string, boolean>), interface: page } : { server: false };
   const healthy = Object.values(checks).every(Boolean);
-  return Response.json({ healthy, version: env.VERSION_ID ?? 'dev', adminLimited: !!env.ADMIN_NETWORKS, checks }, { status: healthy ? 200 : 503, headers: { 'cache-control': 'no-store' } });
+  const adminFromHere = !env.ADMIN_NETWORKS || inNetworks(parseNetworks(env.ADMIN_NETWORKS), ip);
+  return Response.json({ healthy, version: env.VERSION_ID ?? 'dev', adminLimited: !!env.ADMIN_NETWORKS, adminFromHere, checks }, { status: healthy ? 200 : 503, headers: { 'cache-control': 'no-store' } });
 }
 
 export default {
@@ -158,7 +160,7 @@ export default {
       if (body === undefined) return Response.json({ title: 'Payload Too Large', status: 413, detail: 'The request is too large', code: 'invalid_request_body' }, { status: 413 });
       headers.delete('content-length');
       const stub = auth(env);
-      if (url.pathname === '/.well-known/authflair-health') return health(env, await stub.fetch(new Request(url, { headers })));
+      if (url.pathname === '/.well-known/authflair-health') return health(env, await stub.fetch(new Request(url, { headers })), request.headers.get('cf-connecting-ip') ?? '');
       response = await stub.fetch(new Request(request.url, { method: request.method, headers, body, redirect: 'manual' }));
       response = new Response(response.body, response);
     } else {

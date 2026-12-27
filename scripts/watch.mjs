@@ -57,11 +57,12 @@ await check('Waiting updates', () => {
 await check('Live instance', async () => {
   const response = await fetch(new URL('/.well-known/authflair-health', live), { signal: AbortSignal.timeout(15_000) });
   if (response.status === 403) {
-    findings.push('The live instance refuses this network. If the home address changed, the Cloudflare firewall rule needs the new one, and nobody can sign in until then.');
+    findings.push('The live instance refuses this network, probably because of a Cloudflare firewall rule. Nobody can sign in from here.');
     return;
   }
   const health = await response.json();
   if (!health.healthy) findings.push(`The live instance reports a problem: ${JSON.stringify(health.checks)}`);
+  if (!health.adminFromHere) findings.push('Administration doesn’t work from this network. If the home address changed, ADMIN_NETWORKS needs the new one. Signing in still works.');
   const [head] = JSON.parse(gh('api', `repos/${REPO}/commits?sha=main&per_page=1`));
   if (health.version !== head.sha.slice(0, 12) && Date.now() - Date.parse(head.commit.committer.date) > 3600_000) {
     findings.push(`The live instance runs ${health.version}, but main is at ${head.sha.slice(0, 12)}`);

@@ -190,12 +190,12 @@ async function refresh(app: App, client: ClientRow, form: Map<string, string>, m
       return { ok: false, error: bad() };
     };
     if (!token) return reused();
-    if (token.expires_at <= Date.now()) return { ok: false, error: bad() };
     // A retry is only plausible while nothing that came out of the first attempt has been used.
     const continued = db.get('SELECT 1 FROM refresh_tokens WHERE parent_hash = ? AND rotated_at IS NOT NULL', tokenHash) !== undefined;
     if (token.rotated_at !== null && (continued || Date.now() > token.rotated_at + REFRESH_GRACE)) {
       return reused();
     }
+    if (token.expires_at <= Date.now()) return { ok: false, error: bad() };
     app.accountLimiter.check(`refresh:${grant.id}`, 30, 10 * MINUTE);
     app.accountLimiter.check(`refresh-user:${grant.user_id}:${client.id}`, 300, HOUR);
     const requested = form.get('scope')?.split(' ').filter(Boolean);
@@ -243,7 +243,8 @@ async function exchangeDeviceCode(app: App, client: ClientRow, form: Map<string,
   if (row.status === 'denied') throw new OAuthError('access_denied', 'The user denied the request');
   // Leaves a little slack for clients whose timer runs slightly fast.
   if (now - row.last_poll_at < row.poll_interval * 1000 - 500) {
-    db.run('UPDATE device_codes SET last_poll_at = ?, poll_interval = MIN(poll_interval + 5, 60) WHERE code_hash = ?', now, codeHash);
+    // Nothing is written at the longest interval, so polling without end costs nothing.
+    if (row.poll_interval < 60) db.run('UPDATE device_codes SET last_poll_at = ?, poll_interval = poll_interval + 5 WHERE code_hash = ?', now, codeHash);
     throw new OAuthError('slow_down', 'The client is polling too often');
   }
   if (row.status === 'pending') {

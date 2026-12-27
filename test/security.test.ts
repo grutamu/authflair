@@ -784,3 +784,71 @@ describe('signup links', () => {
     expect((await admin.browser.get('/api/admin/audit-logs?filters[event]=SIGNUP_LINK_CREATED')).pagination.totalItems).toBe(1);
   });
 });
+
+describe('leftovers', () => {
+  it('polling for a device code without end writes nothing', async () => {
+    const client = await addClient(admin.browser, { isPublic: true, deviceCodeEnabled: true });
+    const start = await exports.default.fetch(new Request(`${ORIGIN}/api/oidc/device/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': '198.51.100.10' },
+      body: new URLSearchParams({ client_id: client.id, scope: 'openid' }),
+    }));
+    const { device_code } = (await start.json()) as { device_code: string };
+
+    for (let i = 0; i < 13; i++) {
+      await token({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code }, { id: client.id });
+    }
+    const [before] = await sql('SELECT poll_interval, last_poll_at FROM device_codes');
+    expect(before!.poll_interval).toBe(60);
+
+    await new Promise((r) => setTimeout(r, 20));
+    const slow = await token({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code }, { id: client.id });
+    expect(slow.body.error).toBe('slow_down');
+
+    const [after] = await sql('SELECT poll_interval, last_poll_at FROM device_codes');
+    expect(after!.last_poll_at).toBe(before!.last_poll_at);
+  });
+
+  it('using an old refresh token again is noticed after it expired, too', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true });
+    const first = (await exchange((await authorize(admin.browser, client.id, { scope: 'openid offline_access' })).get('code')!, client)).body;
+    const second = (await refreshWith(first.refresh_token, client)).body;
+
+    await sql('UPDATE refresh_tokens SET expires_at = 1, rotated_at = rotated_at - 120000 WHERE rotated_at IS NOT NULL');
+
+    expect((await refreshWith(first.refresh_token, client)).body.error).toBe('invalid_grant');
+    expect((await refreshWith(second.refresh_token, client)).body.error).toBe('invalid_grant');
+    expect((await admin.browser.get('/api/admin/audit-logs?filters[event]=TOKEN_REUSE_DETECTED')).pagination.totalItems).toBe(1);
+  });
+
+  it('signing out everywhere else cancels what an ended session approved', async () => {
+    const bob = await addUser(admin.browser, 'bob');
+    const client = await addClient(admin.browser, { deviceCodeEnabled: true });
+
+    const other = new Browser('198.51.100.50');
+    await signIn(other, bob.passkey);
+    const start = await exports.default.fetch(new Request(`${ORIGIN}/api/oidc/device/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': '198.51.100.51' },
+      body: new URLSearchParams({ client_id: client.id, client_secret: client.secret, scope: 'openid offline_access' }),
+    }));
+    const { device_code, user_code } = (await start.json()) as { device_code: string; user_code: string };
+    await other.post('/api/oidc/device/verify', { code: user_code, approve: true });
+
+    // The session ends and is cleaned up while the code is still waiting for the device.
+    const sessions = await bob.browser.get('/api/sessions');
+    const otherId = sessions.find((s: { current: boolean }) => !s.current).id as string;
+    await sql(`UPDATE sessions SET expires_at = 1 WHERE id = '${otherId}'`);
+    await runDurableObjectAlarm(env.AUTH.get(env.AUTH.idFromName('main')));
+
+    await bob.browser.json('/api/sessions', { method: 'DELETE' });
+
+    const exchanged = await token({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code }, client);
+    expect(exchanged.body.error).toBe('invalid_grant');
+  });
+
+  it('the health check says whether administration works from where it is asked', async () => {
+    const health = await admin.browser.get('/.well-known/authflair-health');
+    expect(health).toMatchObject({ adminLimited: false, adminFromHere: true });
+  });
+});

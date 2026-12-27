@@ -23,6 +23,9 @@ describe('callback URLs', () => {
     ['https://a.example.com/cb', 'http://a.example.com/cb'],
     ['https://a.example.com/cb', 'https://a.example.com:8443/cb'],
     ['https://a.example.com/cb', 'https://a.example.com/cb#x'],
+    // Only an import can bring in these two.
+    ['https://*.com/cb', 'https://evil.com/cb'],
+    ['https://*.*/*', 'https://evil.com/cb'],
     ['https://*.example.com/cb', 'https://example.com/cb'],
     ['https://*.example.com/cb', 'https://a.b.example.com/cb'],
     ['https://*.example.com/cb', 'https://evil.com/.example.com/cb'],
