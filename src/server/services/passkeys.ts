@@ -65,23 +65,28 @@ export const listPasskeys = (db: DB, userId: string) => rows(db, userId).map(toD
 
 type ChallengeKind = 'login' | 'register' | 'reauthenticate';
 
-function storeChallenge(db: DB, kind: ChallengeKind, challenge: string, sessionId?: string): string {
-  const id = crypto.randomUUID();
-  db.run(
-    'INSERT INTO webauthn_challenges (id, kind, challenge, session_id, expires_at) VALUES (?, ?, ?, ?, ?)',
-    id, kind, challenge, sessionId ?? null, Date.now() + CEREMONY_TIMEOUT,
-  );
-  return id;
+interface Challenge {
+  challenge: string;
+  expiresAt: number;
 }
 
-/** Every challenge works once, for the ceremony and session it was made for. */
-function consumeChallenge(db: DB, kind: ChallengeKind, id: string, sessionId?: string): string {
-  const row = db.get<{ challenge: string }>(
-    'DELETE FROM webauthn_challenges WHERE id = ? AND kind = ? AND session_id IS ? AND expires_at > ? RETURNING challenge',
-    id, kind, sessionId ?? null, Date.now(),
-  );
-  if (!row) throw new ApiError(400, 'invalid_webauthn_session', 'This passkey request expired. Try again.');
-  return row.challenge;
+const challengeExpired = () => new ApiError(400, 'invalid_webauthn_session', 'This passkey request expired. Try again.');
+
+const issueChallenge = (app: App, kind: ChallengeKind, challenge: string, sessionId = '') =>
+  app.sealer.seal({ challenge }, `webauthn:${kind}:${sessionId}`, CEREMONY_TIMEOUT);
+
+/** Opens a challenge made for this ceremony and session. It only counts as used once `useChallenge` ran. */
+async function openChallenge(app: App, kind: ChallengeKind, id: string, sessionId = ''): Promise<Challenge> {
+  const challenge = await app.sealer.open<Challenge>(id, `webauthn:${kind}:${sessionId}`);
+  if (!challenge) throw challengeExpired();
+  return challenge;
+}
+
+/** Every challenge works once. Call this together with whatever the ceremony unlocks, without an await in between. */
+function useChallenge(db: DB, { challenge, expiresAt }: Challenge): void {
+  if (!db.get('INSERT INTO used_challenges (challenge, expires_at) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING challenge', challenge, expiresAt)) {
+    throw challengeExpired();
+  }
 }
 
 function assertMayEnroll(principal: Principal, passkeyCount: number): void {
@@ -108,16 +113,16 @@ export async function startRegistration(app: App, principal: Principal) {
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
     supportedAlgorithmIDs: [-7, -8, -257],
   });
-  return { sessionId: storeChallenge(app.db, 'register', options.challenge, principal.session!.id), options };
+  return { sessionId: await issueChallenge(app, 'register', options.challenge, principal.session!.id), options };
 }
 
 export async function finishRegistration(app: App, principal: Principal, challengeId: string, response: RegistrationResponseJSON) {
   const { db } = app;
   const { user } = principal;
-  const expectedChallenge = consumeChallenge(db, 'register', challengeId, principal.session!.id);
+  const challenge = await openChallenge(app, 'register', challengeId, principal.session!.id);
   const failed = () => new ApiError(400, 'invalid_webauthn_response', 'This passkey could not be added');
   const result = await verifyRegistrationResponse({
-    response, expectedChallenge, expectedOrigin: app.issuer, expectedRPID: app.rpId, requireUserVerification: true,
+    response, expectedChallenge: challenge.challenge, expectedOrigin: app.issuer, expectedRPID: app.rpId, requireUserVerification: true,
     supportedAlgorithmIDs: [-7, -8, -257],
   }).catch((error: unknown) => {
     console.warn('Passkey registration failed', error);
@@ -133,6 +138,7 @@ export async function finishRegistration(app: App, principal: Principal, challen
   const id = crypto.randomUUID();
   const provider = PROVIDERS[aaguid];
   db.tx(() => {
+    useChallenge(db, challenge);
     assertMayEnroll(principal, rows(db, user.id).length);
     if (db.get('SELECT 1 FROM passkeys WHERE credential_id = ?', credential.id)) throw failed();
     const passkeyName = provider ?? `Passkey ${rows(db, user.id).length + 1}`;
@@ -165,10 +171,10 @@ async function assertionOptions(app: App, kind: 'login' | 'reauthenticate', sess
     userVerification: 'required',
     allowCredentials: userId ? rows(app.db, userId).map((p) => ({ id: p.credential_id, transports: JSON.parse(p.transports) as never })) : [],
   });
-  return { sessionId: storeChallenge(app.db, kind, options.challenge, sessionId), options };
+  return { sessionId: await issueChallenge(app, kind, options.challenge, sessionId), options };
 }
 
-async function verifyAssertion(app: App, expectedChallenge: string, response: AuthenticationResponseJSON): Promise<UserRow> {
+async function verifyAssertion(app: App, challenge: Challenge, response: AuthenticationResponseJSON): Promise<UserRow> {
   const { db } = app;
   const failed = () => new ApiError(401, 'webauthn_authentication_failed', 'That passkey didn’t work. Try again or use another one.');
   const passkey = typeof response?.id === 'string' ? db.get<PasskeyRow>('SELECT * FROM passkeys WHERE credential_id = ?', response.id) : undefined;
@@ -176,13 +182,14 @@ async function verifyAssertion(app: App, expectedChallenge: string, response: Au
   const userHandle = response.response?.userHandle;
   if (userHandle && fromUtf8(fromBase64(userHandle)) !== passkey.user_id) throw failed();
   const result = await verifyAuthenticationResponse({
-    response, expectedChallenge, expectedOrigin: app.issuer, expectedRPID: app.rpId, requireUserVerification: true,
+    response, expectedChallenge: challenge.challenge, expectedOrigin: app.issuer, expectedRPID: app.rpId, requireUserVerification: true,
     credential: { id: passkey.credential_id, publicKey: fromBase64(passkey.public_key), counter: passkey.counter },
   }).catch((error: unknown) => {
     console.warn('Passkey assertion failed', error);
     throw failed();
   });
   if (!result.verified) throw failed();
+  useChallenge(db, challenge);
   // Another request could have advanced the counter while the signature was being checked.
   const advanced = db.get(
     'UPDATE passkeys SET counter = ?1, backed_up = ?2, last_used_at = ?3 WHERE id = ?4 AND (counter < ?1 OR (counter = 0 AND ?1 = 0)) RETURNING id',
@@ -197,7 +204,7 @@ async function verifyAssertion(app: App, expectedChallenge: string, response: Au
 export const startLogin = (app: App) => assertionOptions(app, 'login');
 
 export async function finishLogin(app: App, meta: Meta, challengeId: string, response: AuthenticationResponseJSON, remember: boolean) {
-  const user = await verifyAssertion(app, consumeChallenge(app.db, 'login', challengeId), response);
+  const user = await verifyAssertion(app, await openChallenge(app, 'login', challengeId), response);
   const session = await createSession(app, user.id, 'phr', meta, { remember });
   audit(app.db, 'SIGN_IN', meta, user);
   return { user, session };
@@ -207,7 +214,7 @@ export const startReauthentication = (app: App, principal: Principal) =>
   assertionOptions(app, 'reauthenticate', principal.session!.id, principal.user.id);
 
 export async function finishReauthentication(app: App, principal: Principal, challengeId: string, response: AuthenticationResponseJSON) {
-  const challenge = consumeChallenge(app.db, 'reauthenticate', challengeId, principal.session!.id);
+  const challenge = await openChallenge(app, 'reauthenticate', challengeId, principal.session!.id);
   const user = await verifyAssertion(app, challenge, response);
   if (user.id !== principal.user.id) throw new ApiError(401, 'webauthn_authentication_failed', 'That passkey belongs to another account');
   refreshAuthentication(app.db, principal.session!.id);

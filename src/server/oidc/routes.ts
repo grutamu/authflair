@@ -109,13 +109,17 @@ export function oidcRoutes(app: App) {
     return c.json(await handleToken(app, c.req.raw, c.var.meta), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
   });
   router.on(['GET', 'POST'], '/api/oidc/userinfo', async (c) => c.json(await handleUserInfo(app, c.req.raw), 200, { 'cache-control': 'no-store' }));
-  router.post('/api/oidc/introspect', async (c) => c.json(await handleIntrospect(app, c.req.raw, c.var.meta), 200, { 'cache-control': 'no-store' }));
+  router.post('/api/oidc/introspect', async (c) => {
+    limit(c, 'introspect', 600);
+    return c.json(await handleIntrospect(app, c.req.raw, c.var.meta), 200, { 'cache-control': 'no-store' });
+  });
   router.post('/api/oidc/revoke', async (c) => {
+    limit(c, 'revoke', 120);
     await handleRevoke(app, c.req.raw, c.var.meta);
     return c.body(null, 200);
   });
   router.post('/api/oidc/device/authorize', async (c) => {
-    limit(c, 'device-authorize', 30);
+    app.limiter.check(`device-authorize:${rateLimitKey(c.var.meta.ip)}`, 10, 10 * 60_000);
     return c.json(await startDeviceAuthorization(app, c.req.raw, c.var.meta), 200, { 'cache-control': 'no-store' });
   });
 

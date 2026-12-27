@@ -69,8 +69,8 @@ describe('authorization code flow', () => {
   it('skips consent the second time, and lets the user remove scopes the first time', async () => {
     const client = await addClient(admin.browser);
     const id = locationOf(await admin.browser.fetch(authorizeUrl(client.id))).pathname.split('/')[2]!;
-    await admin.browser.post(`/api/oidc/interactions/${id}`, { action: 'consent', scopes: ['profile', 'offline_access'] });
-    const code = locationOf(await admin.browser.fetch(`/authorize?interaction=${id}`)).searchParams.get('code')!;
+    const answered = await admin.browser.post(`/api/oidc/interactions/${id}`, { action: 'consent', scopes: ['profile', 'offline_access'] });
+    const code = locationOf(await admin.browser.fetch(`/authorize?interaction=${answered.id}`)).searchParams.get('code')!;
     expect((await exchange(code, client)).body.scope).toBe('openid profile');
 
     const again = locationOf(await admin.browser.fetch(authorizeUrl(client.id, { scope: 'openid profile' })));
@@ -82,8 +82,8 @@ describe('authorization code flow', () => {
   it('returns access_denied when the user says no', async () => {
     const client = await addClient(admin.browser);
     const id = locationOf(await admin.browser.fetch(authorizeUrl(client.id))).pathname.split('/')[2]!;
-    await admin.browser.post(`/api/oidc/interactions/${id}`, { action: 'deny' });
-    const location = locationOf(await admin.browser.fetch(`/authorize?interaction=${id}`));
+    const answered = await admin.browser.post(`/api/oidc/interactions/${id}`, { action: 'deny' });
+    const location = locationOf(await admin.browser.fetch(`/authorize?interaction=${answered.id}`));
     expect(location.searchParams.get('error')).toBe('access_denied');
     expect(location.searchParams.get('state')).toBe('st');
   });
@@ -201,9 +201,10 @@ describe('interactions', () => {
     const client = await addClient(admin.browser);
     const bob = await addUser(admin.browser, 'bob');
     const id = locationOf(await admin.browser.fetch(authorizeUrl(client.id))).pathname.split('/')[2]!;
-    await admin.browser.post(`/api/oidc/interactions/${id}`, { action: 'consent' });
+    const answered = await admin.browser.post(`/api/oidc/interactions/${id}`, { action: 'consent' });
+    expect(answered.step).toBe('done');
     await signIn(admin.browser, bob.passkey);
-    expect((await admin.browser.get(`/api/oidc/interactions/${id}`)).step).toBe('consent');
+    expect((await admin.browser.get(`/api/oidc/interactions/${answered.id}`)).step).toBe('consent');
   });
 
   it('lets the user pick an account', async () => {

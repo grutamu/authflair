@@ -46,8 +46,9 @@ describe('passkeys', () => {
       const { sessionId, options } = await browser.post('/api/webauthn/login/start');
       return status(browser, '/api/webauthn/login/finish', { json: { sessionId, response: await make(options as never) } });
     };
+    const synced = await registerPasskey(admin.browser, false);
     const { sessionId, options } = await browser.post('/api/webauthn/login/start');
-    const response = await admin.passkey.authenticate(options);
+    const response = await synced.authenticate(options);
     expect(await status(browser, '/api/webauthn/login/finish', { json: { sessionId, response } })).toBe(200);
     expect(await status(browser, '/api/webauthn/login/finish', { json: { sessionId, response } })).toBe(400);
     expect(await attempt((o) => admin.passkey.authenticate(o, { origin: 'https://evil.test' }))).toBe(401);

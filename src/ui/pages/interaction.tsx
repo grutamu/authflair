@@ -47,20 +47,20 @@ export function InteractionPage({ id }: { id: string }) {
   const [loadError, setLoadError] = useState<Error>();
   const [error, setError] = useState('');
   const [chosen, setChosen] = useState<Set<string>>(new Set());
-  const path = `/api/oidc/interactions/${encodeURIComponent(id)}`;
+  // Every answer returns the request under a new ID.
+  const path = `/api/oidc/interactions/${encodeURIComponent(interaction?.id ?? id)}`;
   /** Leaves the page, because the server answers the app through a redirect. */
-  const finish = () => location.assign(`/authorize?interaction=${encodeURIComponent(id)}`);
+  const finish = (current: string) => location.assign(`/authorize?interaction=${encodeURIComponent(current)}`);
 
   const show = (next: Interaction) => {
-    if (next.step === 'done') return finish();
+    if (next.step === 'done') return finish(next.id);
     setChosen(new Set(next.scopes));
     setInteraction(next);
   };
   const reload = async () => show(await api<Interaction>('GET', path));
   const answer = async (body: unknown) => show(await api<Interaction>('POST', path, body));
   const deny = async () => {
-    await api('POST', path, { action: 'deny' });
-    finish();
+    finish((await api<Interaction>('POST', path, { action: 'deny' })).id);
   };
   const switchAccount = async () => {
     await signOut();

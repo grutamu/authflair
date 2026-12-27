@@ -15,7 +15,7 @@ import * as images from './services/images.ts';
 import * as passkeys from './services/passkeys.ts';
 import { listSessions, revokeAllSessions, revokeSession } from './services/sessions.ts';
 import * as users from './services/users.ts';
-import { forbidden, isUuid, MINUTE, notFound, rateLimitKey } from './util.ts';
+import { isUuid, MINUTE, notFound, rateLimitKey } from './util.ts';
 import { VERSION } from './version.ts';
 
 const DEVICE_LOGIN_COOKIE = 'device_login';
@@ -28,15 +28,17 @@ export function apiRoutes(app: App) {
 
   router.use('/api/*', async (c, next) => {
     c.header('cache-control', 'no-store');
-    // Requests that carry their own credential can't be forged by another site, everything else has to come from our pages.
-    const selfAuthenticated = c.req.header('x-api-key') !== undefined || c.req.header('authorization') !== undefined;
-    if (!['GET', 'HEAD'].includes(c.req.method) && !selfAuthenticated) assertSameOrigin(c, app);
+    // Requests that carry their own secret can't be forged by another site. Everything else has to come from our pages.
+    const ownSecret = c.req.header('x-api-key') !== undefined || c.req.path === '/api/setup/recover' || c.req.path === '/api/setup/import';
+    if (!['GET', 'HEAD'].includes(c.req.method) && !ownSecret) assertSameOrigin(c, app);
     await next();
   });
 
   /** Registers a route that needs a scope. */
   const on = (method: string | string[], path: string, scope: Scope, handler: (c: Ctx, principal: Principal) => unknown) =>
     router.on([method].flat(), path, async (c) => {
+      // Read first, so permissions are looked up right before they are used and not while the client is still sending.
+      if (/^application\/json\b/i.test(c.req.header('content-type') ?? '')) await c.req.text();
       const result = await handler(c, await authorize(c, app, scope));
       return result instanceof Response ? result : result === undefined ? c.body(null, 204) : c.json(result);
     });
@@ -112,7 +114,7 @@ export function apiRoutes(app: App) {
   // Signing in by approving on another device
 
   router.post('/api/device-login/requests', async (c) => {
-    limit(c, 'device-login', 10);
+    app.limiter.check(`device-login:${rateLimitKey(c.var.meta.ip)}`, 5, 10 * MINUTE);
     const { secret, request } = await access.startDeviceLogin(app, c.var.meta);
     setCookie(c, app, DEVICE_LOGIN_COOKIE, secret, 600);
     return c.json(request, 201);
@@ -166,8 +168,10 @@ export function apiRoutes(app: App) {
   // Sign-in requests from apps
 
   router.get('/api/oidc/interactions/:id', async (c) => c.json(await getInteraction(app, param(c), await browserOf(c, app))));
-  router.post('/api/oidc/interactions/:id', async (c) =>
-    c.json(await answerInteraction(app, param(c), await browserOf(c, app), (await readJson(c)) as { action?: unknown })));
+  router.post('/api/oidc/interactions/:id', async (c) => {
+    const answer = (await readJson(c)) as { action?: unknown } | null;
+    return c.json(await answerInteraction(app, param(c), await browserOf(c, app), await sessionPrincipal(c, app), answer ?? {}));
+  });
   session('POST', '/api/oidc/device/info', async (c, p) => {
     app.limiter.check(`user-code:${p.user.id}`, 20, MINUTE);
     return inspectDeviceCode(app, p, code.parse(await readJson(c)).code);
@@ -181,15 +185,7 @@ export function apiRoutes(app: App) {
   // The signed-in user
 
   on('GET', '/api/users/me', 'account:read', (_c, p) => users.userDto(db, p.user));
-  on(['PUT', 'PATCH'], '/api/users/me', 'account:write', async (c, p) => {
-    if (!db.get(`SELECT 1 WHERE COALESCE((SELECT value FROM config WHERE key = 'allowOwnAccountEdit'), 'true') = 'true'`) && !p.user.is_admin) {
-      throw forbidden('Ask an admin to change your account');
-    }
-    const input = users.profileSchema.parse(await readJson(c));
-    // Apps may match accounts by email, and there is no mail delivery to prove a new address with.
-    if (!p.user.is_admin && input.email !== undefined && input.email !== p.user.email) throw forbidden('Ask an admin to change your email address');
-    return users.updateUser(app, p, p.user.id, input);
-  });
+  on(['PUT', 'PATCH'], '/api/users/me', 'account:write', async (c, p) => users.updateOwnProfile(app, p, users.profileSchema.parse(await readJson(c))));
   on('PUT', '/api/users/me/profile-picture', 'account:write', (c, p) => images.setProfilePicture(app, p.user.id, c.req.raw));
   on('DELETE', '/api/users/me/profile-picture', 'account:write', (_c, p) => images.deleteProfilePicture(app, p.user.id));
   on('GET', '/api/users/me/clients', 'account:apps', (c, p) => clients.listAccessibleClients(db, p.user.id, listQuery(c)));
@@ -213,8 +209,7 @@ export function apiRoutes(app: App) {
     return { data, pagination: { totalPages: 1, totalItems: data.length, currentPage: 1, itemsPerPage: data.length } };
   });
   session('POST', '/api/api-keys', async (c, p) => c.json(await access.createApiKey(app, p, access.createApiKeySchema.parse(await readJson(c))), 201));
-  router.on(['PUT', 'PATCH'], '/api/api-keys/:id', async (c) =>
-    c.json(access.updateApiKey(app, await authorize(c, app, 'account:session'), param(c), access.updateApiKeySchema.parse(await readJson(c)))));
+  on(['PUT', 'PATCH'], '/api/api-keys/:id', 'account:session', async (c, p) => access.updateApiKey(app, p, param(c), access.updateApiKeySchema.parse(await readJson(c))));
   session('POST', '/api/api-keys/:id/renew', async (c, p) => access.renewApiKey(app, p, param(c), access.renewApiKeySchema.parse(await readJson(c))));
   on('DELETE', '/api/api-keys/:id', 'account:api-keys', (c, p) => access.revokeApiKey(app, p, param(c)));
 

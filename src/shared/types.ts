@@ -15,6 +15,7 @@ export interface UserSummary {
   username: string;
   email: string | null;
   emailVerified: boolean;
+  emailUnconfirmed?: boolean;
   firstName: string;
   lastName: string;
   displayName: string;

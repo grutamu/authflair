@@ -9,6 +9,8 @@ const MIGRATIONS: string[] = [
     username TEXT NOT NULL COLLATE NOCASE UNIQUE,
     email TEXT COLLATE NOCASE UNIQUE,
     email_verified INTEGER NOT NULL DEFAULT 0,
+    -- The user typed this address in when they signed up, and no admin has confirmed it yet.
+    email_unconfirmed INTEGER NOT NULL DEFAULT 0,
     first_name TEXT NOT NULL DEFAULT '',
     last_name TEXT NOT NULL DEFAULT '',
     display_name TEXT NOT NULL DEFAULT '',
@@ -18,6 +20,12 @@ const MIGRATIONS: string[] = [
     picture_type TEXT,
     picture_version INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
+  );
+
+  -- Usernames and emails that belonged to someone else before. Apps may still link them to that person.
+  CREATE TABLE retired_names (
+    name TEXT NOT NULL COLLATE NOCASE PRIMARY KEY,
+    user_id TEXT NOT NULL
   );
 
   CREATE TABLE groups (
@@ -59,11 +67,9 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX passkeys_user ON passkeys(user_id);
 
-  CREATE TABLE webauthn_challenges (
-    id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    challenge TEXT NOT NULL,
-    session_id TEXT,
+  -- Challenges are signed instead of stored, so strangers can't write here. A used one is kept until it expires.
+  CREATE TABLE used_challenges (
+    challenge TEXT PRIMARY KEY,
     expires_at INTEGER NOT NULL
   );
 
@@ -180,18 +186,6 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (user_id, client_id)
   );
 
-  CREATE TABLE interactions (
-    id TEXT PRIMARY KEY,
-    browser_hash TEXT NOT NULL,
-    client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-    request TEXT NOT NULL,
-    account_session TEXT,
-    consent_user TEXT,
-    denied INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL
-  );
-
   CREATE TABLE grants (
     id TEXT PRIMARY KEY,
     client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
@@ -224,6 +218,7 @@ const MIGRATIONS: string[] = [
   CREATE TABLE refresh_tokens (
     token_hash TEXT PRIMARY KEY,
     grant_id TEXT NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
+    parent_hash TEXT,
     rotated_at INTEGER,
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
@@ -244,6 +239,7 @@ const MIGRATIONS: string[] = [
     scope TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
     user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    session_id TEXT,
     auth_time INTEGER,
     amr TEXT,
     poll_interval INTEGER NOT NULL DEFAULT 5,

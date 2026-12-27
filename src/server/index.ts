@@ -6,7 +6,7 @@ import { errorResponse, newRouter, type Ctx } from './http.ts';
 import { handleMcp } from './mcp.ts';
 import { oidcRoutes } from './oidc/routes.ts';
 import { pruneAuditLogs } from './services/audit.ts';
-import { ApiError, DAY } from './util.ts';
+import { ApiError, HOUR, safeEqual } from './util.ts';
 
 const CLIENT_HEADERS = { ip: 'x-authflair-ip', country: 'x-authflair-country', city: 'x-authflair-city' };
 
@@ -33,7 +33,7 @@ export class AuthDO extends DurableObject<Env> {
     this.router.onError((error, c) => errorResponse(c as Ctx, app, error));
 
     ctx.blockConcurrencyWhile(async () => {
-      if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + DAY);
+      if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + HOUR);
     });
   }
 
@@ -41,18 +41,18 @@ export class AuthDO extends DurableObject<Env> {
     return this.router.fetch(request);
   }
 
-  /** Daily cleanup. Everything it deletes has already stopped working. */
+  /** Hourly cleanup. Everything it deletes has already stopped working. */
   override async alarm(): Promise<void> {
     const { db, keys } = this.app;
     const now = Date.now();
-    for (const table of ['webauthn_challenges', 'sessions', 'login_codes', 'signup_tokens', 'device_logins', 'interactions', 'access_tokens', 'refresh_tokens', 'grants', 'device_codes']) {
+    for (const table of ['used_challenges', 'sessions', 'login_codes', 'signup_tokens', 'device_logins', 'access_tokens', 'refresh_tokens', 'grants', 'device_codes']) {
       db.run(`DELETE FROM ${table} WHERE expires_at < ?`, now);
     }
     // Used codes stay as long as their grant, so using one again is still noticed.
     db.run('DELETE FROM auth_codes WHERE expires_at < ? AND (grant_id IS NULL OR grant_id NOT IN (SELECT id FROM grants))', now);
     pruneAuditLogs(db);
     keys.prune();
-    await this.ctx.storage.setAlarm(now + DAY);
+    await this.ctx.storage.setAlarm(now + HOUR);
   }
 }
 
@@ -67,13 +67,47 @@ const PAGE_HEADERS: Record<string, string> = {
   'cross-origin-opener-policy': 'same-origin',
 };
 
+/** The most a request body may be, by path. Only the import needs a lot, and only whoever has the setup token may send that much. */
+function bodyLimit(request: Request, pathname: string, env: Env): number {
+  if (pathname === '/api/setup/import' && env.SETUP_TOKEN && safeEqual(request.headers.get('authorization') ?? '', `Bearer ${env.SETUP_TOKEN}`)) {
+    return 50 * 1024 * 1024;
+  }
+  if (/\/(logo|profile-picture)$/.test(pathname)) return 2 * 1024 * 1024 + 64 * 1024;
+  return pathname.startsWith('/api/oidc/') || pathname === '/authorize' ? 64 * 1024 : 256 * 1024;
+}
+
+/**
+ * Reads the body here and not in the Durable Object, which everyone shares. Large or slow uploads then only cost their sender's request.
+ * Returns undefined when it is too large.
+ */
+async function readBody(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  if (Number(request.headers.get('content-length') ?? 0) > limit) return undefined;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    size += chunk.byteLength;
+    if (size > limit) return undefined;
+    chunks.push(chunk);
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const issuer = new URL(env.APP_URL);
     // Passkeys and the issuer only work on one hostname, so nothing is served on any other.
     if (url.host !== issuer.host) {
-      return request.method === 'GET' ? Response.redirect(new URL(url.pathname + url.search, issuer).href, 308) : new Response('Wrong host', { status: 421 });
+      if (request.method !== 'GET') return new Response('Wrong host', { status: 421 });
+      issuer.pathname = url.pathname;
+      issuer.search = url.search;
+      return Response.redirect(issuer.href, 308);
     }
 
     let response: Response;
@@ -83,8 +117,11 @@ export default {
       headers.set(CLIENT_HEADERS.ip, encodeURIComponent(request.headers.get('cf-connecting-ip') ?? ''));
       headers.set(CLIENT_HEADERS.country, encodeURIComponent(cf?.country ?? ''));
       headers.set(CLIENT_HEADERS.city, encodeURIComponent(cf?.city ?? ''));
+      const body = request.body ? await readBody(request, bodyLimit(request, url.pathname, env)) : null;
+      if (body === undefined) return Response.json({ title: 'Payload Too Large', status: 413, detail: 'The request is too large', code: 'invalid_request_body' }, { status: 413 });
+      headers.delete('content-length');
       const stub = env.AUTH.get(env.AUTH.idFromName('main'));
-      response = await stub.fetch(new Request(request, { headers, redirect: 'manual' }));
+      response = await stub.fetch(new Request(request.url, { method: request.method, headers, body, redirect: 'manual' }));
       response = new Response(response.body, response);
     } else {
       response = await env.ASSETS.fetch(request);

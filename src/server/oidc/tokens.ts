@@ -51,7 +51,7 @@ function createGrant(app: App, client: ClientRow, input: Omit<GrantRow, 'id' | '
   return grant;
 }
 
-async function issueTokens(app: App, client: ClientRow, grant: GrantRow, user: UserRow, scope: string, nonce?: string | null) {
+async function issueTokens(app: App, client: ClientRow, grant: GrantRow, user: UserRow, scope: string, { nonce, parentHash }: { nonce?: string | null; parentHash?: string } = {}) {
   const { db, issuer, keys } = app;
   const scopes = scope.split(' ').filter(Boolean);
   const now = Date.now();
@@ -67,7 +67,7 @@ async function issueTokens(app: App, client: ClientRow, grant: GrantRow, user: U
     // Signing out or revoking may have removed the grant while the hash was being computed.
     if (!db.get('SELECT 1 FROM grants WHERE id = ?', grant.id)) throw invalidGrant('The grant has been revoked');
     db.run('INSERT INTO access_tokens (jti, grant_id, expires_at) VALUES (?, ?, ?)', jti, grant.id, now + lifetime);
-    db.run('INSERT INTO refresh_tokens (token_hash, grant_id, created_at, expires_at) VALUES (?, ?, ?, ?)', refreshHash, grant.id, now, refreshExpiry);
+    db.run('INSERT INTO refresh_tokens (token_hash, grant_id, parent_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)', refreshHash, grant.id, parentHash ?? null, now, refreshExpiry);
     db.run('UPDATE grants SET expires_at = MAX(expires_at, ?, ?) WHERE id = ?', refreshExpiry, now + lifetime, grant.id);
   });
 
@@ -152,7 +152,7 @@ async function exchangeCode(app: App, client: ClientRow, form: Map<string, strin
     }
   });
   if (!outcome.ok) throw outcome.error;
-  return issueTokens(app, client, outcome.grant, outcome.user, outcome.grant.scope, outcome.nonce);
+  return issueTokens(app, client, outcome.grant, outcome.user, outcome.grant.scope, { nonce: outcome.nonce });
 }
 
 async function refresh(app: App, client: ClientRow, form: Map<string, string>, meta: Meta) {
@@ -162,7 +162,7 @@ async function refresh(app: App, client: ClientRow, form: Map<string, string>, m
 
   type Outcome = { ok: true; grant: GrantRow; user: UserRow; scope: string } | { ok: false; error: OAuthError };
   const outcome = db.tx((): Outcome => {
-    const token = db.get<{ grant_id: string; rotated_at: number | null; expires_at: number }>('SELECT * FROM refresh_tokens WHERE token_hash = ?', tokenHash);
+    const token = db.get<{ grant_id: string; parent_hash: string | null; rotated_at: number | null; expires_at: number }>('SELECT * FROM refresh_tokens WHERE token_hash = ?', tokenHash);
     const grant = token && db.get<GrantRow>('SELECT * FROM grants WHERE id = ?', token.grant_id);
     if (!token || !grant || grant.client_id !== client.id || token.expires_at <= Date.now()) return { ok: false, error: bad() };
     if (token.rotated_at !== null && Date.now() > token.rotated_at + REFRESH_GRACE) {
@@ -177,10 +177,13 @@ async function refresh(app: App, client: ClientRow, form: Map<string, string>, m
     }
     const user = assertGrantUsable(app, grant, true);
     db.run('UPDATE refresh_tokens SET rotated_at = COALESCE(rotated_at, ?) WHERE token_hash = ?', Date.now(), tokenHash);
+    // A retry within the grace period leaves two successors, and one could be a thief's. The first one that is used wins,
+    // and using the other afterwards counts as reuse.
+    if (token.parent_hash) db.run('UPDATE refresh_tokens SET rotated_at = 0 WHERE parent_hash = ? AND token_hash <> ? AND rotated_at IS NULL', token.parent_hash, tokenHash);
     return { ok: true, grant, user, scope: requested?.length ? requested.join(' ') : grant.scope };
   });
   if (!outcome.ok) throw outcome.error;
-  return issueTokens(app, client, outcome.grant, outcome.user, outcome.scope);
+  return issueTokens(app, client, outcome.grant, outcome.user, outcome.scope, { parentHash: tokenHash });
 }
 
 export interface DeviceCodeRow {
@@ -190,6 +193,7 @@ export interface DeviceCodeRow {
   scope: string;
   status: 'pending' | 'approved' | 'denied';
   user_id: string | null;
+  session_id: string | null;
   auth_time: number | null;
   amr: string | null;
   poll_interval: number;
@@ -216,7 +220,7 @@ async function exchangeDeviceCode(app: App, client: ClientRow, form: Map<string,
   }
   const { grant, user } = db.tx(() => {
     db.run('DELETE FROM device_codes WHERE code_hash = ?', codeHash);
-    const input = { user_id: row.user_id!, session_id: null, scope: row.scope, auth_time: row.auth_time!, amr: row.amr! };
+    const input = { user_id: row.user_id!, session_id: row.session_id, scope: row.scope, auth_time: row.auth_time!, amr: row.amr! };
     const user = assertGrantUsable(app, { ...input, client_id: client.id }, true);
     return { grant: createGrant(app, client, input), user };
   });
