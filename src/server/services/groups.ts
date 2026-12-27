@@ -152,6 +152,10 @@ const RESERVED_CLAIMS = new Set([
 
 export const claimsSchema = z.array(z.object({ key: z.string().trim().min(1).max(255), value: z.string().max(10_000) })).max(200);
 
+/** Names in use, the most common first. */
+export const claimNames = (db: DB) =>
+  db.all<{ key: string }>('SELECT key FROM custom_claims GROUP BY key ORDER BY COUNT(*) DESC, key').map((row) => row.key);
+
 export const isReservedClaim = (key: string) => RESERVED_CLAIMS.has(key.toLowerCase());
 
 export function setClaims(app: App, principal: Principal, type: 'user' | 'group', id: string, claims: z.output<typeof claimsSchema>) {

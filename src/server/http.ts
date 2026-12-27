@@ -62,6 +62,15 @@ export async function readJson(c: Ctx, maxSize = 256 * 1024): Promise<unknown> {
   }
 }
 
+/** Clients of Pocket ID's API send null for fields they leave out. Only these can really be emptied. */
+const CLEARABLE = new Set(['email', 'locale', 'launchURL']);
+
+export async function readFields(c: Ctx): Promise<unknown> {
+  const body = await readJson(c);
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return body;
+  return Object.fromEntries(Object.entries(body).filter(([key, value]) => value !== null || CLEARABLE.has(key)));
+}
+
 export function listQuery(c: Ctx): ListQuery {
   const number = (name: string) => Number(c.req.query(name)) || undefined;
   return {
