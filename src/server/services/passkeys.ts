@@ -2,9 +2,9 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
-import { requireSudo, type App, type Principal } from '../app.ts';
+import { confirm, requireSudo, type App, type Principal } from '../app.ts';
 import type { DB } from '../db.ts';
-import { ApiError, base64url, forbidden, fromBase64, fromUtf8, invalid, iso, isoOrNull, MINUTE, notFound, utf8, type Meta } from '../util.ts';
+import { ApiError, base64url, forbidden, fromBase64, invalid, iso, isoOrNull, MINUTE, notFound, utf8, type Meta } from '../util.ts';
 import { audit } from './audit.ts';
 import { configFlag, getConfig } from './config.ts';
 import { createSession, refreshAuthentication } from './sessions.ts';
@@ -138,6 +138,7 @@ export async function finishRegistration(app: App, principal: Principal, challen
   const id = crypto.randomUUID();
   const provider = PROVIDERS[aaguid];
   db.tx(() => {
+    confirm(principal);
     useChallenge(db, challenge);
     assertMayEnroll(principal, rows(db, user.id).length);
     if (db.get('SELECT 1 FROM passkeys WHERE credential_id = ?', credential.id)) throw failed();
@@ -180,7 +181,7 @@ async function verifyAssertion(app: App, challenge: Challenge, response: Authent
   const passkey = typeof response?.id === 'string' ? db.get<PasskeyRow>('SELECT * FROM passkeys WHERE credential_id = ?', response.id) : undefined;
   if (!passkey) throw failed();
   const userHandle = response.response?.userHandle;
-  if (userHandle && fromUtf8(fromBase64(userHandle)) !== passkey.user_id) throw failed();
+  if (userHandle && userHandle !== base64url(utf8(passkey.user_id))) throw failed();
   const result = await verifyAuthenticationResponse({
     response, expectedChallenge: challenge.challenge, expectedOrigin: app.issuer, expectedRPID: app.rpId, requireUserVerification: true,
     credential: { id: passkey.credential_id, publicKey: fromBase64(passkey.public_key), counter: passkey.counter },

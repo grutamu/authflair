@@ -4,7 +4,7 @@ import { requireScope, type App, type Principal } from './app.ts';
 import type { ListQuery } from './db.ts';
 import type { Scope } from '../shared/scopes.ts';
 import { authenticateApiKey, isAdminElsewhere, sessionScopes } from './services/access.ts';
-import { validateSession } from './services/sessions.ts';
+import { getActiveSession, validateSession } from './services/sessions.ts';
 import { getUserRow } from './services/users.ts';
 import { ApiError, forbidden, notSignedIn, OAuthError, rateLimitKey, type Meta } from './util.ts';
 
@@ -30,7 +30,14 @@ export async function sessionPrincipal(c: Ctx, app: App): Promise<Principal | un
   const session = token ? await validateSession(app.db, token) : undefined;
   const user = session && getUserRow(app.db, session.user_id);
   if (!session || !user || user.disabled) return undefined;
-  return { kind: 'session', user, session, scopes: sessionScopes(app, user, c.var.meta), adminElsewhere: isAdminElsewhere(app, user, c.var.meta), meta: c.var.meta };
+  const { meta } = c.var;
+  return {
+    kind: 'session', user, session, scopes: sessionScopes(app, user, meta), adminElsewhere: isAdminElsewhere(app, user, meta), meta, used: new Set(),
+    reload: () => {
+      const current = getActiveSession(app.db, session.id) && getUserRow(app.db, user.id);
+      return current && !current.disabled ? { scopes: sessionScopes(app, current, meta) } : undefined;
+    },
+  };
 }
 
 /** The caller, by API key or session cookie. Throws unless they hold the scope. */

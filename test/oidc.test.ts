@@ -191,8 +191,8 @@ describe('prompt and max_age', () => {
     expect((await admin.browser.get(`/api/oidc/interactions/${id}`)).step).toBe('reauthenticate');
     // Going back to /authorize doesn't get around it.
     expect(locationOf(await admin.browser.fetch(`/authorize?interaction=${id}`)).pathname).toBe(`/interaction/${id}`);
-    await reauthenticate(admin.browser, admin.passkey);
-    const code = locationOf(await admin.browser.fetch(`/authorize?interaction=${id}`)).searchParams.get('code')!;
+    const proven = await reauthenticate(admin.browser, admin.passkey, id);
+    const code = locationOf(await admin.browser.fetch(`/authorize?interaction=${proven}`)).searchParams.get('code')!;
     const claims = decode((await exchange(code, client)).body.id_token);
     expect(Math.abs(claims.auth_time - Date.now() / 1000)).toBeLessThan(10);
   });
@@ -403,7 +403,7 @@ describe('device code flow', () => {
   };
 
   it('works from start to finish', async () => {
-    const client = await addClient(admin.browser);
+    const client = await addClient(admin.browser, { deviceCodeEnabled: true });
     const { device_code, user_code } = await start(client);
     expect((await poll(client, device_code)).body.error).toBe('authorization_pending');
     expect((await token({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code }, client)).body.error).toBe('slow_down');
@@ -416,7 +416,7 @@ describe('device code flow', () => {
   });
 
   it('can be denied and turned off', async () => {
-    const client = await addClient(admin.browser);
+    const client = await addClient(admin.browser, { deviceCodeEnabled: true });
     const { device_code, user_code } = await start(client);
     await admin.browser.post('/api/oidc/device/verify', { code: user_code, approve: false });
     expect((await poll(client, device_code)).body.error).toBe('access_denied');

@@ -55,18 +55,19 @@ function passkeyError(error: unknown): Error {
   return new Error('Your passkey could not be used. Try again or use another device.');
 }
 
-async function assertion(path: string, query = ''): Promise<any> {
+/** Resolves to the new ID of the app's sign-in request, if the passkey was used for one. */
+async function assertion(path: string, query = '', interaction?: string): Promise<string | undefined> {
   try {
     const { sessionId, options } = await send('POST', `/api/webauthn/${path}/start`);
     const response = await startAuthentication({ optionsJSON: options });
-    return await send('POST', `/api/webauthn/${path}/finish${query}`, { sessionId, response });
+    return (await send('POST', `/api/webauthn/${path}/finish${query}`, { sessionId, response, interaction }))?.interaction;
   } catch (error) {
     throw passkeyError(error);
   }
 }
 
-export const signInWithPasskey = (remember: boolean) => assertion('login', `?remember=${remember}`);
-export const reauthenticate = () => assertion('reauthenticate');
+export const signInWithPasskey = (remember: boolean, interaction?: string) => assertion('login', `?remember=${remember}`, interaction);
+export const reauthenticate = (interaction?: string) => assertion('reauthenticate', '', interaction);
 
 export async function addPasskey(): Promise<void> {
   const { sessionId, options } = await api('POST', '/api/webauthn/register/start');

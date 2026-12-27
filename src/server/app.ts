@@ -56,9 +56,25 @@ export interface Principal {
   /** An admin whose admin permissions are off because of where they are. */
   adminElsewhere?: boolean;
   meta: Meta;
+  /** The scopes this request relied on so far. */
+  used: Set<Scope>;
+  /** Looks the caller up again, see `confirm`. */
+  reload: () => Pick<Principal, 'scopes'> | undefined;
+}
+
+/**
+ * Checks that the caller is still signed in and still holds the scopes this request relied on.
+ * Anything that waits between its first check and its write calls this right before writing, without an await in between.
+ * Otherwise someone who is disabled, demoted or signed out in the meantime could still finish what they started.
+ */
+export function confirm(principal: Principal): void {
+  const current = principal.reload();
+  if (!current) throw new ApiError(401, 'not_signed_in', 'You are not signed in');
+  for (const scope of principal.used) if (!current.scopes.has(scope)) throw new ApiError(403, 'forbidden', `This action needs the ${scope} permission`);
 }
 
 export function requireScope(principal: Principal, scope: Scope): void {
+  principal.used.add(scope);
   if (!principal.scopes.has(scope)) {
     if (principal.adminElsewhere) throw new ApiError(403, 'admin_network_required', 'Administration only works from the networks this server allows it from');
     throw new ApiError(403, 'forbidden', `This action needs the ${scope} permission`);

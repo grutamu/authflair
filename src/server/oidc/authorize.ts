@@ -13,6 +13,8 @@ import type { DeviceCodeRow } from './tokens.ts';
 const CODE_TTL = MINUTE;
 const INTERACTION_TTL = HOUR;
 const MAX_REQUEST_SIZE = 6 * 1024;
+/** How long a proof counts for a request that asked for one, so nobody has to use their passkey twice in a row. */
+const PROOF_TTL = 5 * MINUTE;
 
 export interface AuthorizeRequest {
   clientId: string;
@@ -37,6 +39,8 @@ interface Interaction {
   accountSession?: string;
   /** The user who gave permission. */
   consentUser?: string;
+  /** A passkey used for this very request. Using it for something else in the meantime must not count. */
+  proof?: { session: string; at: number };
   denied?: boolean;
 }
 
@@ -161,22 +165,25 @@ function nextStep(app: App, request: AuthorizeRequest, client: ClientRow, browse
   if (request.prompt.includes('select_account') && interaction?.accountSession !== session.id) return 'select_account';
   if (!mayUseClient(app.db, user.id, client.id)) return 'denied';
 
-  const provenSinceRequest = interaction !== undefined && session.authenticated_at > interaction.createdAt;
+  const proven = interaction?.proof?.session === session.id && Date.now() - interaction.proof.at < PROOF_TTL;
   const tooOld = request.maxAge !== undefined && Date.now() - session.authenticated_at >= request.maxAge * 1000;
-  if ((request.prompt.includes('login') || tooOld) && !provenSinceRequest) return 'reauthenticate';
-  // This setting asks for the passkey itself. Signing in with a login code or from another device doesn't count (compare GHSA-hp74-gm6m-2qm5).
-  if (client.requires_reauthentication && !(interaction !== undefined && session.sudo_at > interaction.createdAt)) return 'reauthenticate';
+  // A login code or another device doesn't count as proof (compare GHSA-hp74-gm6m-2qm5).
+  if ((request.prompt.includes('login') || tooOld || client.requires_reauthentication) && !proven) return 'reauthenticate';
   // Offline access outlives the session, so a stolen session cookie must not be enough to get it, also for apps that were allowed before.
   if (request.scopes.includes('offline_access') && Date.now() - session.sudo_at > SUDO_MAX_AGE) return 'reauthenticate';
 
   if (interaction?.consentUser === user.id) return 'done';
-  if (request.prompt.includes('consent')) return 'consent';
-  return client.skip_consent || hasConsent(app.db, user.id, client.id, request.scopes) ? 'done' : 'consent';
+  const allowed = client.skip_consent || hasConsent(app.db, user.id, client.id, request.scopes);
+  // Someone with a stolen cookie may not let new apps in, or give an app more than it had.
+  if (!allowed && Date.now() - session.authenticated_at > SUDO_MAX_AGE) return 'reauthenticate';
+  return allowed && !request.prompt.includes('consent') ? 'done' : 'consent';
 }
 
 async function issueCode(app: App, request: AuthorizeRequest, client: ClientRow, browser: Required<Pick<Browser, 'session' | 'user'>>, meta: Meta): Promise<AuthorizeOutcome> {
   const { db } = app;
   const { session, user } = browser;
+  // Every code is stored and logged, so there is a limit to how many one account can ask for.
+  app.limiter.check(`authorize-user:${user.id}`, 60, MINUTE);
   const code = randomToken();
   const codeHash = await hash(code);
   db.tx(() => {
@@ -251,6 +258,12 @@ async function requireInteraction(app: App, id: string, browser: Browser) {
   return opened;
 }
 
+/** Notes that this session was just proven with a passkey for this request. Returns the ID that replaces the old one. */
+export async function recordProof(app: App, id: string, secret: string | undefined, session: string): Promise<string | undefined> {
+  const opened = await openInteraction(app, id, secret);
+  return opened && seal(app, { ...opened.interaction, proof: { session, at: Date.now() } }, secret!);
+}
+
 export async function getInteraction(app: App, id: string, browser: Browser) {
   const { interaction, client, request } = await requireInteraction(app, id, browser);
   return {
@@ -278,6 +291,8 @@ export async function answerInteraction(app: App, id: string, browser: Browser, 
     if (step !== 'select_account') throw wrongStep();
     answered = { ...interaction, accountSession: principal.session.id };
   } else if (answer.action === 'consent') {
+    // Took too long to decide, so the page has to ask for the passkey again first.
+    if (step === 'reauthenticate') return getInteraction(app, id, browser);
     if (step !== 'consent') throw wrongStep();
     const scopes = narrowScopes(request.scopes, answer.scopes);
     answered = { ...interaction, consentUser: principal.user.id, request: { ...request, scopes } };

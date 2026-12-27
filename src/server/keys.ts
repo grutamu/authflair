@@ -91,9 +91,10 @@ export class SigningKeys {
     return this.active;
   }
 
-  async rotate(): Promise<void> {
+  async rotate(beforeWrite: () => void): Promise<void> {
     const generated = await this.generate();
     this.db.tx(() => {
+      beforeWrite();
       this.db.run('UPDATE signing_keys SET active = 0, retired_at = ? WHERE active = 1', Date.now());
       this.insert(generated);
     });

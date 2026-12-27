@@ -1,9 +1,17 @@
 #!/usr/bin/env node
 // Looks for anything that would leave the live instance outdated or exposed. Prints nothing but "All good" when there is nothing to do.
+//
+//   npm run watch -- https://auth.example.com
+//
 // Has to run from a network that may open the sign-in page, with `gh` signed in.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
+const [live] = process.argv.slice(2);
+if (!live) {
+  console.error('Usage: npm run watch -- https://auth.example.com');
+  process.exit(2);
+}
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const REPO = gh('repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner');
 const DAY = 86400_000;
@@ -29,8 +37,8 @@ await check('Pocket ID advisories', () => {
 await check('Vulnerable dependencies', () => {
   for (const line of gh('api', '--paginate', `repos/${REPO}/dependabot/alerts?state=open`, '--jq', '.[]|[.security_advisory.severity,.dependency.package.name,.dependency.scope,.created_at]|@tsv').split('\n').filter(Boolean)) {
     const [severity, name, scope, created] = line.split('\t');
-    // Renovate gets a day to update it by itself.
-    if (Date.now() - Date.parse(created) > DAY) findings.push(`Open ${severity} vulnerability in ${name} (${scope}) since ${created.slice(0, 10)}`);
+    // Renovate gets two days to update it by itself.
+    if (Date.now() - Date.parse(created) > 2 * DAY) findings.push(`Open ${severity} vulnerability in ${name} (${scope}) since ${created.slice(0, 10)}`);
   }
 });
 
@@ -47,8 +55,7 @@ await check('Waiting updates', () => {
 });
 
 await check('Live instance', async () => {
-  const host = gh('variable', 'get', 'LIVE_HOST', '-R', REPO);
-  const response = await fetch(`https://${host}/.well-known/authflair-health`, { signal: AbortSignal.timeout(15_000) });
+  const response = await fetch(new URL('/.well-known/authflair-health', live), { signal: AbortSignal.timeout(15_000) });
   if (response.status === 403) {
     findings.push('The live instance refuses this network. If the home address changed, the Cloudflare firewall rule needs the new one, and nobody can sign in until then.');
     return;

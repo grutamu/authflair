@@ -107,12 +107,13 @@ Run it by hand as above, or let GitHub do it from your own copy of this reposito
 updates the live one, and rolls that back if its check fails.
 
 1. Deploy both instances once by hand: the live one as above, and `npm run deploy -- auth-test.example.com --name authflair-test`.
-2. Add the repository variables `LIVE_HOST` and `TEST_HOST`.
-3. Add the secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` (**Workers Scripts: Edit** is enough), and `ADMIN_NETWORKS`. Use `0.0.0.0/0,::/0` for
-   no limit.
-4. Install [Renovate](https://github.com/apps/renovate) for the repository. It merges small and security updates once all tests pass.
+2. Add the secrets `LIVE_HOST`, `TEST_HOST`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` (**Workers Scripts: Edit** is enough), and
+   `ADMIN_NETWORKS`. Use `0.0.0.0/0,::/0` for no limit.
+3. Add the repository variable `DEPLOY` with the value `true`.
+4. Install [Renovate](https://github.com/apps/renovate) for the repository. It merges small updates once they are three days old
+   and all tests pass, and security updates after one day.
 
-`npm run watch` lists what still needs a person, including new Pocket ID advisories that Authflair hasn't been checked against. Run it daily from a network
+`npm run watch -- https://auth.example.com` lists what still needs a person, including new Pocket ID advisories that Authflair hasn't been checked against. Run it daily from a network
 that can reach the live instance. `npx wrangler rollback --name authflair` goes back one version by hand.
 
 ## Contribute

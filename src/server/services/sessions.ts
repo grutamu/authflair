@@ -37,7 +37,7 @@ export async function createSession(
   amr: 'phr' | 'otp' | 'mca',
   meta: Meta,
   options: { remember: boolean; mayEnroll?: boolean },
-): Promise<{ token: string; maxAge: number | undefined }> {
+): Promise<{ id: string; token: string; maxAge: number | undefined }> {
   const id = randomToken(16);
   const secret = randomToken();
   const tokenHash = await hash(secret);
@@ -50,7 +50,7 @@ export async function createSession(
     id, userId, tokenHash, amr, now, now, now + duration, options.remember ? null : IDLE_TIMEOUT,
     now, amr === 'phr' ? now : 0, options.mayEnroll ? 1 : 0, meta.ip, meta.userAgent.slice(0, 512), meta.country, meta.city,
   );
-  return { token: `${id}.${secret}`, maxAge: options.remember ? Math.floor(duration / 1000) : undefined };
+  return { id, token: `${id}.${secret}`, maxAge: options.remember ? Math.floor(duration / 1000) : undefined };
 }
 
 export async function validateSession(db: DB, token: string): Promise<SessionRow | undefined> {

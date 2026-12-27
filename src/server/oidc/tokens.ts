@@ -131,6 +131,8 @@ async function exchangeCode(app: App, client: ClientRow, form: Map<string, strin
     if (code.grant_id) {
       // A code that is used twice may have been stolen, so whatever it was exchanged for is revoked (RFC 6749 section 4.1.2).
       db.run('DELETE FROM grants WHERE id = ?', code.grant_id);
+      // Forgetting the code keeps further attempts from filling the audit log.
+      db.run('DELETE FROM auth_codes WHERE code_hash = ?', codeHash);
       audit(db, 'TOKEN_REUSE_DETECTED', meta, getUserRow(db, code.user_id) ?? null, { clientID: client.id, clientName: client.name });
       return { ok: false, error: bad() };
     }
@@ -259,7 +261,12 @@ export async function verifyAccessToken(app: App, token: string) {
   const grant = app.db.get<GrantRow>('SELECT g.* FROM grants g JOIN access_tokens t ON t.grant_id = g.id WHERE t.jti = ? AND t.expires_at > ?', payload.jti ?? '', Date.now());
   const client = grant && getClientRow(app.db, grant.client_id);
   const user = grant && getUserRow(app.db, grant.user_id);
-  if (!grant || !client || client.disabled || !user || user.disabled || !mayUseClient(app.db, user.id, client.id)) throw bad();
+  if (!grant || !client || client.disabled || !user) throw bad();
+  try {
+    assertGrantUsable(app, grant, true);
+  } catch {
+    throw bad();
+  }
   return { payload, scopes: String(payload.scope ?? '').split(' ').filter(Boolean), grant, client, user };
 }
 

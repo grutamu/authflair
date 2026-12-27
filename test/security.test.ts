@@ -1,11 +1,17 @@
-/** Regression tests for the problems an independent review found before the first deployment. */
-import { runInDurableObject } from 'cloudflare:test';
+/** Regression tests for the problems independent reviews found. */
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import bcrypt from 'bcryptjs';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { confirm, type App, type Principal } from '../src/server/app.ts';
+import { createApiKey, createApiKeySchema, createLoginCode, createSignupToken, createSignupTokenSchema } from '../src/server/services/access.ts';
+import { createClient, createClientSchema, createSecret, createSecretSchema } from '../src/server/services/clients.ts';
 import { sniffImage } from '../src/server/services/images.ts';
+import type { SessionRow } from '../src/server/services/sessions.ts';
+import { getUserRow } from '../src/server/services/users.ts';
+import { ACCOUNT_SCOPES, ADMIN_SCOPES, SESSION_SCOPES } from '../src/shared/scopes.ts';
 import {
-  addClient, addUser, authorize, authorizeUrl, b64url, Browser, CALLBACK, decode, exchange, locationOf, ORIGIN, refreshWith, registerPasskey, setUp, sha256, signIn,
+  addClient, addUser, authorize, authorizeUrl, b64url, Browser, CALLBACK, decode, exchange, locationOf, ORIGIN, reauthenticate, refreshWith, registerPasskey, setUp, sha256, signIn,
   token, userinfo, type Person,
 } from './helpers.ts';
 
@@ -94,7 +100,7 @@ describe('a stolen admin cookie without the passkey', () => {
 
   it('can’t be turned into access that outlives the session', async () => {
     const verifier = 'v'.repeat(50);
-    const client = await addClient(admin.browser, { isPublic: true });
+    const client = await addClient(admin.browser, { deviceCodeEnabled: true, isPublic: true });
     const pkce = { code_challenge: b64url(await sha256(verifier)), code_challenge_method: 'S256', scope: 'openid offline_access' };
     const device = async (scope: string) =>
       (await (await exports.default.fetch(new Request(`${ORIGIN}/api/oidc/device/authorize`, { method: 'POST', body: new URLSearchParams({ client_id: client.id, scope }) }))).json()) as { device_code: string; user_code: string };
@@ -111,7 +117,7 @@ describe('a stolen admin cookie without the passkey', () => {
 
 describe('sessions and grants', () => {
   it('a device without offline_access is signed out with the session that approved it', async () => {
-    const client = await addClient(admin.browser);
+    const client = await addClient(admin.browser, { deviceCodeEnabled: true });
     const response = await exports.default.fetch(new Request(`${ORIGIN}/api/oidc/device/authorize`, { method: 'POST', body: new URLSearchParams({ client_id: client.id, client_secret: client.secret, scope: 'openid' }) }));
     const { device_code, user_code } = (await response.json()) as { device_code: string; user_code: string };
     await admin.browser.post('/api/oidc/device/verify', { code: user_code, approve: true });
@@ -152,7 +158,7 @@ describe('sessions and grants', () => {
 
   it('signing a user out everywhere cancels device codes they approved', async () => {
     const bob = await addUser(admin.browser, 'bob');
-    const client = await addClient(admin.browser);
+    const client = await addClient(admin.browser, { deviceCodeEnabled: true });
     const response = await exports.default.fetch(new Request(`${ORIGIN}/api/oidc/device/authorize`, { method: 'POST', body: new URLSearchParams({ client_id: client.id, client_secret: client.secret, scope: 'openid offline_access' }) }));
     const { device_code, user_code } = (await response.json()) as { device_code: string; user_code: string };
     await bob.browser.post('/api/oidc/device/verify', { code: user_code, approve: true });
@@ -175,7 +181,7 @@ describe('sessions and grants', () => {
   });
 
   it('disconnecting an app also cancels a device code that was just approved', async () => {
-    const client = await addClient(admin.browser);
+    const client = await addClient(admin.browser, { deviceCodeEnabled: true });
     const response = await exports.default.fetch(new Request(`${ORIGIN}/api/oidc/device/authorize`, { method: 'POST', body: new URLSearchParams({ client_id: client.id, client_secret: client.secret }) }));
     const { device_code, user_code } = (await response.json()) as { device_code: string; user_code: string };
     await admin.browser.post('/api/oidc/device/verify', { code: user_code, approve: true });
@@ -275,8 +281,8 @@ describe('apps that always need the passkey', () => {
     const id = locationOf(await other.fetch(authorizeUrl(client.id))).pathname.split('/')[2]!;
     await other.post('/api/one-time-access-token', { token: code });
     expect((await other.get(`/api/oidc/interactions/${id}`)).step).toBe('reauthenticate');
-    await signIn(other, bob.passkey);
-    expect((await other.get(`/api/oidc/interactions/${id}`)).step).toBe('done');
+    const { interaction } = await signIn(other, bob.passkey, '', id);
+    expect((await other.get(`/api/oidc/interactions/${interaction}`)).step).toBe('done');
   });
 });
 
@@ -316,4 +322,176 @@ it('keeps the callback usable for apps that send long state values', async () =>
   const location = locationOf(await admin.browser.fetch(authorizeUrl(client.id, { state })));
   expect(location.href.startsWith(CALLBACK)).toBe(true);
   expect(location.searchParams.get('state')).toBe(state);
+});
+
+describe('a stolen cookie and apps', () => {
+  const stale = () => sql('UPDATE sessions SET sudo_at = 0, authenticated_at = authenticated_at - 3600000');
+  const stepOf = async (browser: Browser, id: string) => (await browser.get(`/api/oidc/interactions/${id}`)).step;
+  const start = async (browser: Browser, client: string, params = {}) => locationOf(await browser.fetch(authorizeUrl(client, params))).pathname.split('/')[2]!;
+
+  it('can’t allow a new app, or give an app more than it had', async () => {
+    const client = await addClient(admin.browser);
+    expect((await authorize(admin.browser, client.id, { scope: 'openid' })).get('code')).toBeTruthy();
+    await stale();
+    expect((await authorize(admin.browser, client.id, { scope: 'openid' })).get('code')).toBeTruthy();
+    const id = await start(admin.browser, client.id, { scope: 'openid email' });
+    expect(await stepOf(admin.browser, id)).toBe('reauthenticate');
+    expect((await admin.browser.post(`/api/oidc/interactions/${id}`, { action: 'consent' })).step).toBe('reauthenticate');
+    expect(locationOf(await admin.browser.fetch(`/authorize?interaction=${id}`)).searchParams.get('code')).toBeNull();
+    await reauthenticate(admin.browser, admin.passkey, id);
+    expect(await stepOf(admin.browser, id)).toBe('consent');
+  });
+
+  it('can’t use a passkey that was asked for by something else', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true, requiresReauthentication: true });
+    const thief = new Browser('198.51.100.77');
+    for (const [name, value] of admin.browser.cookies) thief.cookies.set(name, value);
+    for (const params of [{}, { prompt: 'login' }, { max_age: '0' }]) {
+      const id = await start(thief, client.id, params);
+      await reauthenticate(admin.browser, admin.passkey);
+      expect(await stepOf(thief, id)).toBe('reauthenticate');
+      expect(locationOf(await thief.fetch(`/authorize?interaction=${id}`)).searchParams.get('code')).toBeNull();
+    }
+    const own = await start(admin.browser, client.id);
+    expect(await stepOf(admin.browser, (await reauthenticate(admin.browser, admin.passkey, own))!)).toBe('done');
+  });
+});
+
+describe('groups with admins in them', () => {
+  it('can’t be changed by a key that may not act on admins', async () => {
+    const make = (name: string) => admin.browser.post('/api/admin/user-groups', { name, friendlyName: name });
+    const [group, other] = [await make('operators'), await make('family')];
+    await admin.browser.json(`/api/admin/user-groups/${group.id}/users`, { method: 'PUT', json: { userIds: [admin.user.id] } });
+    const attempts = async (key: string, id: string) => [
+      await withKey(key, `/api/admin/custom-claims/user-group/${id}`, { method: 'PUT', json: [{ key: 'role', value: 'root' }] }),
+      await withKey(key, `/api/admin/user-groups/${id}`, { method: 'PATCH', json: { name: `x${id.slice(0, 8)}` } }),
+      await withKey(key, `/api/admin/user-groups/${id}`, { method: 'DELETE' }),
+    ];
+    const key = await makeKey(['groups:write']);
+    expect(await attempts(key, group.id)).toEqual([403, 403, 403]);
+    expect((await attempts(key, other.id)).every((code) => code < 300)).toBe(true);
+    expect((await attempts(await makeKey(['groups:write', 'admin-access:write']), group.id)).every((code) => code < 300)).toBe(true);
+  });
+});
+
+describe('what a request leaves behind', () => {
+  it('using a code again is logged once, however often it is tried', async () => {
+    const client = await addClient(admin.browser);
+    const code = (await authorize(admin.browser, client.id)).get('code')!;
+    expect((await exchange(code, client)).status).toBe(200);
+    for (let i = 0; i < 5; i++) expect((await exchange(code, client)).body.error).toBe('invalid_grant');
+    expect((await admin.browser.get('/api/admin/audit-logs?filters[event]=TOKEN_REUSE_DETECTED')).pagination.totalItems).toBe(1);
+  });
+
+  it('one account can’t create codes without end', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true });
+    const codes = await Promise.all(Array.from({ length: 70 }, () => status(admin.browser, authorizeUrl(client.id))));
+    expect(codes.filter((code) => code === 429).length).toBeGreaterThan(0);
+  });
+
+  it('settings changed through MCP are logged', async () => {
+    const response = await exports.default.fetch(new Request(`${ORIGIN}/mcp`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${await makeKey(['config:write'])}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_application_configuration', arguments: { settings: { appName: 'Door' } } } }),
+    }));
+    expect(response.status).toBe(200);
+    expect((await admin.browser.get('/api/admin/audit-logs?filters[event]=CONFIG_UPDATED')).pagination.totalItems).toBe(1);
+  });
+});
+
+describe('losing permission halfway', () => {
+  const png = () => {
+    const bytes = new Uint8Array(1_500_000);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const body = new FormData();
+    body.set('file', new File([bytes], 'logo.png', { type: 'image/png' }));
+    return body;
+  };
+
+  it('stops an upload', async () => {
+    const eve = await addUser(admin.browser, 'eve', { isAdmin: true });
+    const client = await addClient(admin.browser);
+    const upload = eve.browser.fetch(`/api/admin/clients/${client.id}/logo`, { method: 'POST', body: png() });
+    expect(await patch(admin.browser, `/api/admin/users/${eve.user.id}`, { isAdmin: false, disabled: true })).toBe(200);
+    expect((await upload).status).toBeGreaterThanOrEqual(400);
+    expect(await sql('SELECT logo_type FROM clients')).toEqual([{ logo_type: null }]);
+  });
+
+  // The gap is too short to hit from outside, so this calls the services as someone whose permission is gone by the time they write.
+  it('stops API keys, apps, secrets, codes and links that are still being made', async () => {
+    const client = await addClient(admin.browser);
+    const count = 'SELECT (SELECT COUNT(*) FROM api_keys) + (SELECT COUNT(*) FROM clients) + (SELECT COUNT(*) FROM client_secrets) + (SELECT COUNT(*) FROM login_codes) + (SELECT COUNT(*) FROM signup_tokens) + (SELECT COUNT(*) FROM signing_keys) AS n';
+    const [before] = await sql(count);
+    const failures = await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), async (instance) => {
+      const { app } = instance as unknown as { app: App };
+      const now = Date.now();
+      const principal: Principal = {
+        kind: 'session', user: getUserRow(app.db, admin.user.id)!, session: { id: 'x', sudo_at: now, created_at: now, may_enroll: 0 } as SessionRow,
+        scopes: new Set([...ADMIN_SCOPES, ...ACCOUNT_SCOPES, ...SESSION_SCOPES]), meta: { ip: '', country: '', city: '', userAgent: '' }, used: new Set(), reload: () => undefined,
+      };
+      const code = (error: unknown) => (error as { code?: string }).code;
+      return Promise.all([
+        createApiKey(app, principal, createApiKeySchema.parse({ name: 'late key', scopes: ['users:read'], expiresAt: new Date(now + 1e8).toISOString() })),
+        createClient(app, principal, createClientSchema.parse({ name: 'late', callbackURLs: [CALLBACK] })),
+        createSecret(app, principal, client.id, createSecretSchema.parse({ name: 'late' })),
+        createLoginCode(app, principal, admin.user.id, 60_000),
+        createSignupToken(app, principal, createSignupTokenSchema.parse({ ttl: '1h', usageLimit: 1 })),
+        app.keys.rotate(() => confirm(principal)),
+      ].map((attempt) => (attempt as Promise<unknown>).then(() => 'done', code)));
+    });
+    expect(failures).toEqual(Array(6).fill('not_signed_in'));
+    expect((await sql(count))[0]).toEqual(before);
+  });
+});
+
+describe('tokens without offline_access', () => {
+  it('stop working when the session ran out', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true, accessTokenDurationMinutes: 120 });
+    const { body } = await exchange((await authorize(admin.browser, client.id)).get('code')!, client);
+    expect((await userinfo(body.access_token)).status).toBe(200);
+    await sql('UPDATE sessions SET expires_at = 1');
+    expect((await userinfo(body.access_token)).status).toBe(401);
+    await runDurableObjectAlarm(env.AUTH.get(env.AUTH.idFromName('main')));
+    expect(await sql('SELECT id FROM grants')).toEqual([]);
+  });
+});
+
+describe('what the Worker lets through', () => {
+  it('nothing over plain HTTP', async () => {
+    const send = (init: RequestInit) => exports.default.fetch(new Request('http://auth.test/api/oidc/token', { redirect: 'manual', ...init }));
+    expect((await send({ method: 'POST', body: 'grant_type=x' })).status).toBe(421);
+    expect((await send({})).headers.get('location')).toBe(`${ORIGIN}/api/oidc/token`);
+  });
+
+  it('large bodies only for uploads by someone who is signed in', async () => {
+    const send = async (path: string, headers: Record<string, string> = {}) =>
+      (await exports.default.fetch(new Request(ORIGIN + path, { method: 'POST', headers: { origin: ORIGIN, ...headers }, body: new Uint8Array(1_000_000) }))).status;
+    expect(await send('/api/nonexistent/logo', { cookie: 'a=b' })).toBe(413);
+    expect(await send('/api/admin/clients/x/logo')).toBe(413);
+    expect(await send('/api/admin/clients/x/logo', { cookie: 'a=b' })).toBe(401);
+  });
+
+  it('a malformed passkey answer is refused like a wrong one', async () => {
+    const stranger = new Browser();
+    const { sessionId } = await stranger.post('/api/webauthn/login/start');
+    expect(await status(stranger, '/api/webauthn/login/finish', { json: { sessionId, response: { id: b64url(admin.passkey.id), response: { userHandle: '!!!' } } } })).toBe(401);
+  });
+});
+
+describe('apps', () => {
+  it('can’t use device codes unless an admin allowed it', async () => {
+    const client = await addClient(admin.browser, { isPublic: true });
+    const response = await exports.default.fetch(new Request(`${ORIGIN}/api/oidc/device/authorize`, { method: 'POST', body: new URLSearchParams({ client_id: client.id, scope: 'openid' }) }));
+    expect(((await response.json()) as { error: string }).error).toBe('unauthorized_client');
+  });
+
+  it('can’t sign people out once they are disabled', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true, logoutCallbackURLs: ['https://app.example.com/bye'] });
+    const { body } = await exchange((await authorize(admin.browser, client.id)).get('code')!, client);
+    await patch(admin.browser, `/api/admin/clients/${client.id}`, { disabled: true });
+    const response = await admin.browser.fetch(`/api/oidc/end-session?${new URLSearchParams({ id_token_hint: body.id_token, post_logout_redirect_uri: 'https://app.example.com/bye' })}`);
+    expect(locationOf(response).href).toBe(`${ORIGIN}/logout`);
+    expect(await status(admin.browser, '/api/users/me')).toBe(200);
+  });
 });

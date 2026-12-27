@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
@@ -21,49 +23,60 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run test:e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: interface
+          path: dist/ui
+          retention-days: 7
 
   # Every change on main goes to the test instance first, and to the live one if that works. A broken version is rolled back by itself.
-  # Only runs where the variables TEST_HOST and LIVE_HOST are set. Also needs the secrets CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and
-  # ADMIN_NETWORKS. Pull requests never get any of them.
+  # Only runs where the variable DEPLOY is set to true. Needs the secrets CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, ADMIN_NETWORKS, TEST_HOST and
+  # LIVE_HOST. The last three are only secrets to keep them out of the public logs. Pull requests never get any of them.
+  #
+  # This job holds the Cloudflare token, so it runs no build tools and no tests, only Wrangler. The interface comes from the job above.
   deploy:
     needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.LIVE_HOST != ''
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.DEPLOY == 'true'
     runs-on: ubuntu-latest
     concurrency:
       group: deploy
       cancel-in-progress: false
     env:
-      TEST_HOST: ${{ vars.TEST_HOST }}
-      LIVE_HOST: ${{ vars.LIVE_HOST }}
+      TEST_HOST: ${{ secrets.TEST_HOST }}
+      LIVE_HOST: ${{ secrets.LIVE_HOST }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
-          cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: interface
+          path: dist/ui
       - name: Check the settings
         run: '[ -n "$ADMIN_NETWORKS" ] || { echo "Set the secret ADMIN_NETWORKS. Without it, a deployment would allow administration from everywhere."; exit 1; }'
         env:
           ADMIN_NETWORKS: ${{ secrets.ADMIN_NETWORKS }}
       - name: Deploy to the test instance
-        run: npm run deploy -- "$TEST_HOST" --name authflair-test --update --prebuilt
+        run: node scripts/deploy.mjs "$TEST_HOST" --name authflair-test --update --prebuilt
         env: &cloudflare
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          # A secret only because it holds a home address
           ADMIN_NETWORKS: ${{ secrets.ADMIN_NETWORKS }}
       - name: Check the test instance
         run: node scripts/smoke.mjs "https://$TEST_HOST" "${GITHUB_SHA::12}" --admin-limited
       - name: Deploy to the live instance
         id: live
-        run: npm run deploy -- "$LIVE_HOST" --name authflair --update --prebuilt
+        run: node scripts/deploy.mjs "$LIVE_HOST" --name authflair --update --prebuilt
         env: *cloudflare
       - name: Check the live instance
         id: smoke
         run: node scripts/smoke.mjs "https://$LIVE_HOST" "${GITHUB_SHA::12}" --restricted || { code=$?; echo "code=$code" >> "$GITHUB_OUTPUT"; exit $code; }
       - name: Roll the live instance back
         if: failure() && steps.live.outcome == 'success' && steps.smoke.outputs.code == '1'
-        run: npx wrangler rollback --name authflair --yes --message "The health check failed for ${GITHUB_SHA::7}"
+        run: node node_modules/wrangler/bin/wrangler.js rollback --name authflair --yes --message "The health check failed for ${GITHUB_SHA::7}"
         env: *cloudflare

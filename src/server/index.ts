@@ -48,6 +48,8 @@ export class AuthDO extends DurableObject<Env> {
     for (const table of ['used_challenges', 'sessions', 'login_codes', 'signup_tokens', 'device_logins', 'access_tokens', 'refresh_tokens', 'grants', 'device_codes']) {
       db.run(`DELETE FROM ${table} WHERE expires_at < ?`, now);
     }
+    // Grants without offline_access end with their session.
+    db.run(`DELETE FROM grants WHERE session_id IS NOT NULL AND session_id NOT IN (SELECT id FROM sessions) AND ' ' || scope || ' ' NOT LIKE '% offline_access %'`);
     // Used codes stay as long as their grant, so using one again is still noticed.
     db.run('DELETE FROM auth_codes WHERE expires_at < ? AND (grant_id IS NULL OR grant_id NOT IN (SELECT id FROM grants))', now);
     pruneAuditLogs(db);
@@ -72,7 +74,9 @@ function bodyLimit(request: Request, pathname: string, env: Env): number {
   if (pathname === '/api/setup/import' && env.SETUP_TOKEN && safeEqual(request.headers.get('authorization') ?? '', `Bearer ${env.SETUP_TOKEN}`)) {
     return 50 * 1024 * 1024;
   }
-  if (/\/(logo|profile-picture)$/.test(pathname)) return 2 * 1024 * 1024 + 64 * 1024;
+  // Only uploads get more, and only from someone who at least claims to be signed in.
+  const upload = /^\/api\/(users\/me\/profile-picture|admin\/users\/[^/]+\/profile-picture|admin\/clients\/[^/]+\/logo)$/.test(pathname);
+  if (upload && (request.headers.has('cookie') || request.headers.has('x-api-key'))) return 2 * 1024 * 1024 + 64 * 1024;
   return pathname.startsWith('/api/oidc/') || pathname === '/authorize' ? 64 * 1024 : 256 * 1024;
 }
 
@@ -113,7 +117,8 @@ export default {
     const url = new URL(request.url);
     const issuer = new URL(env.APP_URL);
     // Passkeys and the issuer only work on one hostname, so nothing is served on any other.
-    if (url.host !== issuer.host) {
+    // The scheme counts too: secrets sent over plain HTTP must not be accepted, whatever the zone's settings are.
+    if (url.origin !== issuer.origin) {
       if (request.method !== 'GET') return new Response('Wrong host', { status: 421 });
       issuer.pathname = url.pathname;
       issuer.search = url.search;
