@@ -10,6 +10,7 @@
   "labels": ["renovate"],
   "prHourlyLimit": 0,
   "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
   "internalChecksFilter": "strict",
   "platformAutomerge": false,
   "rebaseWhen": "behind-base-branch",

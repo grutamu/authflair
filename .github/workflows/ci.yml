@@ -7,6 +7,26 @@ on:
 permissions:
   contents: read
 jobs:
+  # On its own, so that nothing the tests bring along can touch what gets deployed.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: interface
+          path: dist/ui
+          retention-days: 7
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -23,20 +43,14 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run test:e2e
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        with:
-          name: interface
-          path: dist/ui
-          retention-days: 7
 
   # Every change on main goes to the test instance first, and to the live one if that works. A broken version is rolled back by itself.
   # Only runs where the variable DEPLOY is set to true. Needs the secrets CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, ADMIN_NETWORKS, TEST_HOST and
   # LIVE_HOST. The last three are only secrets to keep them out of the public logs. Pull requests never get any of them.
   #
-  # This job holds the Cloudflare token, so it runs no build tools and no tests, only Wrangler. The interface comes from the job above.
+  # This job holds the Cloudflare token, so it runs no build tools and no tests, only Wrangler. The interface comes from the build job.
   deploy:
-    needs: test
+    needs: [build, test]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.DEPLOY == 'true'
     runs-on: ubuntu-latest
     concurrency:

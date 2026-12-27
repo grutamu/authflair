@@ -15,9 +15,11 @@ export const SESSION_COOKIE = 'session';
 export const BROWSER_COOKIE = 'browser';
 
 export function readCookie(c: Ctx, app: App, name: string): string | undefined {
-  const wanted = `${app.cookieName(name)}=`;
-  return c.req.header('cookie')?.split(/;\s*/).find((part) => part.startsWith(wanted))?.slice(wanted.length) || undefined;
+  return cookieValue(c.req.header('cookie'), app.cookieName(name));
 }
+
+export const cookieValue = (header: string | null | undefined, name: string): string | undefined =>
+  header?.split(/;\s*/).find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1) || undefined;
 
 /** Without `maxAge` the cookie lasts until the browser closes. */
 export function setCookie(c: Ctx, app: App, name: string, value: string, maxAge?: number): void {
@@ -34,7 +36,9 @@ export async function sessionPrincipal(c: Ctx, app: App): Promise<Principal | un
   return {
     kind: 'session', user, session, scopes: sessionScopes(app, user, meta), adminElsewhere: isAdminElsewhere(app, user, meta), meta, used: new Set(),
     reload: () => {
-      const current = getActiveSession(app.db, session.id) && getUserRow(app.db, user.id);
+      // A new secret means that this request came with a copy of the cookie that is no longer good.
+      const same = getActiveSession(app.db, session.id)?.token_hash === session.token_hash;
+      const current = same ? getUserRow(app.db, user.id) : undefined;
       return current && !current.disabled ? { scopes: sessionScopes(app, current, meta) } : undefined;
     },
   };

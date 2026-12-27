@@ -155,8 +155,11 @@ export async function createSignupToken(app: App, principal: Principal, input: z
   return { ...signupTokenDto(db, db.get<SignupTokenRow>('SELECT * FROM signup_tokens WHERE id = ?', id)!), token, url: `${app.issuer}/signup/${token}` };
 }
 
-export function deleteSignupToken(db: DB, id: string): void {
-  if (!db.get('DELETE FROM signup_tokens WHERE id = ? RETURNING id', id)) throw notFound('Signup link');
+export function deleteSignupToken(app: App, principal: Principal, id: string): void {
+  requireSudo(principal);
+  const deleted = app.db.get<{ prefix: string }>('DELETE FROM signup_tokens WHERE id = ? RETURNING prefix', id);
+  if (!deleted) throw notFound('Signup link');
+  audit(app.db, 'SIGNUP_LINK_DELETED', principal.meta, null, { prefix: deleted.prefix }, principal);
 }
 
 export async function signUp(app: App, meta: Meta, input: unknown) {
@@ -315,8 +318,11 @@ export const createApiKeySchema = z.object({
 export const updateApiKeySchema = z.object({ name: keyName.optional(), description: z.string().max(1000).nullish(), scopes: keyScopes.optional() });
 export const renewApiKeySchema = z.object({ expiresAt: z.iso.datetime({ offset: true }), gracePeriodHours: z.number().min(0).max(24 * 30).default(0) });
 
-function checkScopes(app: App, principal: Principal, scopes: string[]): string {
-  const grantable = new Set<string>(roleScopes(app, principal.user, principal.meta));
+/** Nobody can give a key more than they may do themselves at this moment and from where they are. Call it right before writing. */
+function checkScopes(principal: Principal, scopes: string[]): string {
+  confirm(principal);
+  const grantable = new Set<string>(principal.reload()!.scopes);
+  for (const scope of SESSION_SCOPES) grantable.delete(scope);
   const bad = scopes.find((scope) => !grantable.has(scope));
   if (bad) throw new ApiError(400, 'invalid_api_key_scope', `You can’t give a key the ${bad} permission`);
   return JSON.stringify([...new Set(scopes)].sort());
@@ -349,13 +355,13 @@ export async function createApiKey(app: App, principal: Principal, input: z.outp
   requireKeyManagement(principal);
   const { db } = app;
   const { user } = principal;
-  const scopes = checkScopes(app, principal, input.scopes);
+  checkScopes(principal, input.scopes);
   const expiresAt = futureDate(input.expiresAt);
   const token = newApiKey();
   const keyHash = await hash(token);
   const id = crypto.randomUUID();
   db.tx(() => {
-    confirm(principal);
+    const scopes = checkScopes(principal, input.scopes);
     if (listApiKeys(db, user.id).length >= MAX_API_KEYS) throw invalid(`You can have at most ${MAX_API_KEYS} API keys`);
     db.run(
       'INSERT INTO api_keys (id, user_id, name, description, key_hash, scopes, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -373,8 +379,9 @@ export function updateApiKey(app: App, principal: Principal, id: string, input: 
   app.db.run(
     'UPDATE api_keys SET name = ?, description = ?, scopes = ? WHERE id = ?',
     input.name ?? row.name, input.description === undefined ? row.description : input.description,
-    input.scopes ? checkScopes(app, principal, input.scopes) : row.scopes, id,
+    input.scopes ? checkScopes(principal, input.scopes) : row.scopes, id,
   );
+  audit(app.db, 'API_KEY_UPDATED', principal.meta, user, { apiKeyName: input.name ?? row.name }, principal);
   return apiKeyDto(apiKeyRow(app.db, user.id, id));
 }
 
@@ -386,8 +393,9 @@ export async function renewApiKey(app: App, principal: Principal, id: string, in
   const token = newApiKey();
   const keyHash = await hash(token);
   db.tx(() => {
-    confirm(principal);
     const row = apiKeyRow(db, user.id, id);
+    // A new secret with a new expiry date is as good as a new key.
+    checkScopes(principal, JSON.parse(row.scopes) as string[]);
     const graceEnd = Math.min(Date.now() + input.gracePeriodHours * HOUR, row.expires_at);
     const keepOld = graceEnd > Date.now();
     db.run(

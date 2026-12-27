@@ -1,5 +1,7 @@
+import type { AuthDO } from './index.ts';
+
 export interface Env {
-  AUTH: DurableObjectNamespace;
+  AUTH: DurableObjectNamespace<AuthDO>;
   ASSETS: Fetcher;
   IMAGES: R2Bucket;
   /** Public origin without a trailing slash. OIDC issuer and passkey domain. */

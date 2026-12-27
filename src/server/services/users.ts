@@ -194,11 +194,15 @@ export function updateUser(app: App, principal: Principal, id: string, input: Us
   return saveUser(app, principal, current, input);
 }
 
+export function assertMayEditSelf(db: DB, user: UserRow): void {
+  if (!user.is_admin && !configFlag(db, 'allowOwnAccountEdit')) throw forbidden('Ask an admin to change your account');
+}
+
 /** What users may change about themselves. Apps identify people by username and email, so those are up to admins. */
 export function updateOwnProfile(app: App, principal: Principal, input: z.output<typeof profileSchema>): UserDto {
   const current = getUserRow(app.db, principal.user.id);
   if (!current) throw notFound('User');
-  if (!configFlag(app.db, 'allowOwnAccountEdit') && !current.is_admin) throw forbidden('Ask an admin to change your account');
+  assertMayEditSelf(app.db, current);
   const renamed = (input.username ?? current.username) !== current.username;
   const readdressed = input.email !== undefined && input.email !== current.email;
   if (renamed || readdressed) {

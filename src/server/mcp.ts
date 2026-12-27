@@ -76,7 +76,7 @@ const TOOLS: Tool[] = [
 
   tool('list_signup_links', 'read', 'users:invite', 'List signup links and how often they were used.', z.object({}), (app) => access.listSignupTokens(app.db)),
   tool('create_signup_link', 'write', 'users:invite', 'Create a link that lets someone create an account.', z.object({ ttl: z.string().default('24h'), usageLimit: z.number().int().min(1).max(100).default(1), userGroupIds: z.array(z.string()).default([]) }), (app, p, q) => access.createSignupToken(app, p, access.createSignupTokenSchema.parse(q))),
-  tool('delete_signup_link', 'destructive', 'users:invite', 'Delete a signup link.', z.object({ id: id('signup link') }), (app, _p, q) => access.deleteSignupToken(app.db, q.id)),
+  tool('delete_signup_link', 'destructive', 'users:invite', 'Delete a signup link.', z.object({ id: id('signup link') }), (app, p, q) => access.deleteSignupToken(app, p, q.id)),
 
   tool('search_audit_logs', 'read', 'audit-logs:read', 'Search the audit log, newest first.', list.extend({ userId: z.string().optional(), event: z.enum(AUDIT_EVENTS).optional(), clientName: z.string().optional() }), (app, _p, { userId, event, clientName, ...q }) => listAuditLogs(app.db, q, { userId, event, clientName })),
   tool('get_application_configuration', 'read', 'config:read', 'Read all settings.', z.object({}), (app) => listConfig(app.db, true)),

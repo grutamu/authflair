@@ -6,7 +6,7 @@ import { getConfig, listConfig, updateConfig } from './config.ts';
 export const AUDIT_EVENTS = [
   'SIGN_IN', 'TOKEN_SIGN_IN', 'REMOTE_SIGN_IN', 'ACCOUNT_CREATED', 'CLIENT_AUTHORIZATION', 'NEW_CLIENT_AUTHORIZATION',
   'DEVICE_CODE_AUTHORIZATION', 'NEW_DEVICE_CODE_AUTHORIZATION', 'PASSKEY_ADDED', 'PASSKEY_REMOVED', 'LOGIN_CODE_CREATED',
-  'API_KEY_CREATED', 'API_KEY_RENEWED', 'API_KEY_REVOKED', 'CLIENT_SECRET_CREATED', 'CLIENT_SECRET_DELETED',
+  'API_KEY_CREATED', 'API_KEY_UPDATED', 'API_KEY_RENEWED', 'SIGNUP_LINK_DELETED', 'API_KEY_REVOKED', 'CLIENT_SECRET_CREATED', 'CLIENT_SECRET_DELETED',
   'SESSION_REVOKED', 'SIGNED_OUT', 'CLIENT_AUTHORIZATION_REVOKED', 'ACCOUNT_DELETED', 'ACCOUNT_DISABLED', 'ACCOUNT_ENABLED',
   'ADMIN_GRANTED', 'ADMIN_REVOKED', 'CLIENT_CREATED', 'CLIENT_UPDATED', 'CLIENT_DELETED', 'CLIENT_GROUP_ADDED',
   'CLIENT_GROUP_REMOVED', 'GROUP_CREATED', 'GROUP_UPDATED', 'GROUP_DELETED', 'GROUP_MEMBER_ADDED', 'GROUP_MEMBER_REMOVED',
@@ -87,6 +87,13 @@ export function listAuditLogs(db: DB, query: ListQuery, filters: AuditFilters) {
     db, `audit_logs WHERE ${where.join(' AND ')}`, params, query,
     { createdAt: 'seq', event: 'event', ipAddress: 'ip', country: 'country', city: 'city' }, 'seq DESC', toDto,
   );
+}
+
+/** What a user sees about their own account. It doesn't tell them who the admins are, or where admins and the servers of apps are. */
+export function listOwnAuditLogs(db: DB, userId: string, query: ListQuery) {
+  const { data, ...rest } = listAuditLogs(db, { ...query, search: undefined, sortColumn: undefined }, { userId });
+  const hidden = { ipAddress: '', country: '', city: '', device: '', actorID: '', actorName: '' };
+  return { ...rest, data: data.map((log) => (log.actorID === userId && log.event !== 'TOKEN_REUSE_DETECTED' ? log : { ...log, ...hidden })) };
 }
 
 /** What the audit log can be filtered by: app names, and usernames by user ID. */

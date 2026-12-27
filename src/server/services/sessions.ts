@@ -1,6 +1,6 @@
 import type { App, Principal } from '../app.ts';
 import type { DB } from '../db.ts';
-import { describeUserAgent, hash, iso, MINUTE, notFound, randomToken, safeEqual, type Meta } from '../util.ts';
+import { describeUserAgent, hash, iso, MINUTE, notFound, notSignedIn, randomToken, safeEqual, type Meta } from '../util.ts';
 import { audit } from './audit.ts';
 import { getConfig } from './config.ts';
 
@@ -29,6 +29,16 @@ export interface SessionRow {
   city: string;
 }
 
+/** What the browser gets. Without `maxAge` it forgets the session when it closes. */
+export interface SessionCookie {
+  id: string;
+  token: string;
+  maxAge: number | undefined;
+}
+
+/** Nobody needs more at once, and every one is stored until it expires. */
+const MAX_SESSIONS = 50;
+
 const LIVE = '(expires_at > ?1 AND (idle_timeout IS NULL OR last_active_at + idle_timeout > ?1))';
 
 export async function createSession(
@@ -37,12 +47,14 @@ export async function createSession(
   amr: 'phr' | 'otp' | 'mca',
   meta: Meta,
   options: { remember: boolean; mayEnroll?: boolean },
-): Promise<{ id: string; token: string; maxAge: number | undefined }> {
+): Promise<SessionCookie> {
   const id = randomToken(16);
   const secret = randomToken();
   const tokenHash = await hash(secret);
   const now = Date.now();
   const duration = Number(getConfig(app.db, 'sessionDuration')) * MINUTE;
+  const oldest = app.db.all<{ id: string }>('SELECT id FROM sessions WHERE user_id = ? ORDER BY last_active_at DESC LIMIT -1 OFFSET ?', userId, MAX_SESSIONS - 1);
+  endSessions(app.db, oldest.map((session) => session.id));
   app.db.run(
     `INSERT INTO sessions (id, user_id, token_hash, amr, created_at, last_active_at, expires_at, idle_timeout,
        authenticated_at, sudo_at, may_enroll, ip, user_agent, country, city)
@@ -69,10 +81,21 @@ export const getActiveSession = (db: DB, id: string) =>
 
 export const isSessionActive = (db: DB, id: string) => getActiveSession(db, id) !== undefined;
 
-/** Records that the user proved their passkey again. */
-export function refreshAuthentication(db: DB, sessionId: string): void {
-  const now = Date.now();
-  db.run(`UPDATE sessions SET authenticated_at = ?1, sudo_at = ?1, amr = 'phr' WHERE id = ?2`, now, sessionId);
+/**
+ * Records that the user proved their passkey again, and gives the session a new secret. Whoever copied the cookie before is signed out by that,
+ * so they can't use what the proof unlocks. Returns the function that writes it, which has to run without an await before it takes effect.
+ */
+export async function prepareElevation(db: DB, sessionId: string): Promise<() => SessionCookie> {
+  const secret = randomToken();
+  const tokenHash = await hash(secret);
+  return () => {
+    const now = Date.now();
+    const session = db.get<SessionRow>(
+      `UPDATE sessions SET authenticated_at = ?1, sudo_at = ?1, amr = 'phr', token_hash = ?3 WHERE id = ?2 AND ${LIVE} RETURNING *`, now, sessionId, tokenHash,
+    );
+    if (!session) throw notSignedIn();
+    return { id: sessionId, token: `${sessionId}.${secret}`, maxAge: session.idle_timeout === null ? Math.floor((session.expires_at - now) / 1000) : undefined };
+  };
 }
 
 export function listSessions(db: DB, userId: string, currentId?: string) {

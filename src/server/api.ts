@@ -7,7 +7,7 @@ import { importData } from './importer.ts';
 import { answerInteraction, decideDeviceCode, getInteraction, inspectDeviceCode, recordProof } from './oidc/authorize.ts';
 import { browserOf } from './oidc/routes.ts';
 import * as access from './services/access.ts';
-import { audit, auditFilterValues, changeSettings, listAuditLogs } from './services/audit.ts';
+import { audit, auditFilterValues, changeSettings, listAuditLogs, listOwnAuditLogs } from './services/audit.ts';
 import * as clients from './services/clients.ts';
 import { listConfig } from './services/config.ts';
 import * as groups from './services/groups.ts';
@@ -109,13 +109,16 @@ export function apiRoutes(app: App) {
   session('POST', '/api/webauthn/reauthenticate/finish', async (c, p) => {
     limit(c, 'login', 30);
     const body = ((await readJson(c)) ?? {}) as PasskeyAnswer;
-    await passkeys.finishReauthentication(app, p, String(body?.sessionId), body?.response);
+    const renewed = await passkeys.finishReauthentication(app, p, String(body?.sessionId), body?.response);
+    setCookie(c, app, SESSION_COOKIE, renewed.token, renewed.maxAge);
     return proofFor(c, body, p.session!.id);
   });
   session('POST', '/api/webauthn/register/start', (_c, p) => passkeys.startRegistration(app, p));
   session('POST', '/api/webauthn/register/finish', async (c, p) => {
     const body = (await readJson(c)) as { sessionId: string; response: RegistrationResponseJSON };
-    return passkeys.finishRegistration(app, p, String(body?.sessionId), body?.response);
+    const { passkey, session: renewed } = await passkeys.finishRegistration(app, p, String(body?.sessionId), body?.response);
+    setCookie(c, app, SESSION_COOKIE, renewed.token, renewed.maxAge);
+    return passkey;
   });
   on('GET', '/api/webauthn/credentials', 'account:passkeys', (_c, p) => passkeys.listPasskeys(db, p.user.id));
   on('PATCH', '/api/webauthn/credentials/:id', 'account:passkeys', async (c, p) =>
@@ -174,7 +177,7 @@ export function apiRoutes(app: App) {
   });
   on('POST', '/api/admin/signup-tokens', 'users:invite', async (c, p) =>
     c.json(await access.createSignupToken(app, p, access.createSignupTokenSchema.parse(await readJson(c))), 201));
-  on('DELETE', '/api/admin/signup-tokens/:id', 'users:invite', (c) => access.deleteSignupToken(db, param(c)));
+  on('DELETE', '/api/admin/signup-tokens/:id', 'users:invite', (c, p) => access.deleteSignupToken(app, p, param(c)));
 
   // Sign-in requests from apps
 
@@ -197,12 +200,18 @@ export function apiRoutes(app: App) {
 
   on('GET', '/api/users/me', 'account:read', (_c, p) => users.userDto(db, p.user));
   on(['PUT', 'PATCH'], '/api/users/me', 'account:write', async (c, p) => users.updateOwnProfile(app, p, users.profileSchema.parse(await readFields(c))));
-  on('PUT', '/api/users/me/profile-picture', 'account:write', (c, p) => images.setProfilePicture(app, p, p.user.id, c.req.raw));
-  on('DELETE', '/api/users/me/profile-picture', 'account:write', (_c, p) => images.deleteProfilePicture(app, p.user.id));
+  on('PUT', '/api/users/me/profile-picture', 'account:write', (c, p) => {
+    users.assertMayEditSelf(db, p.user);
+    return images.setProfilePicture(app, p, p.user.id, c.req.raw);
+  });
+  on('DELETE', '/api/users/me/profile-picture', 'account:write', (_c, p) => {
+    users.assertMayEditSelf(db, p.user);
+    return images.deleteProfilePicture(app, p.user.id);
+  });
   on('GET', '/api/users/me/clients', 'account:apps', (c, p) => clients.listAccessibleClients(db, p.user.id, listQuery(c)));
   on('GET', '/api/users/me/authorized-clients', 'account:apps', (c, p) => clients.listAuthorizedClients(db, p.user.id, listQuery(c)));
   on('DELETE', '/api/users/me/authorized-clients/:clientId', 'account:apps', (c, p) => clients.revokeAuthorization(app, p, param(c, 'clientId')));
-  on('GET', '/api/audit-logs', 'account:audit-logs', (c, p) => listAuditLogs(db, listQuery(c), { userId: p.user.id }));
+  on('GET', '/api/audit-logs', 'account:audit-logs', (c, p) => listOwnAuditLogs(db, p.user.id, listQuery(c)));
   router.get('/api/users/:id/profile-picture.png', (c) => {
     if (!isUuid(param(c))) throw notFound('Picture');
     return images.getProfilePicture(app, param(c));

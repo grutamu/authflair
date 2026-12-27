@@ -2,10 +2,12 @@ import { DurableObject } from 'cloudflare:workers';
 import { apiRoutes } from './api.ts';
 import { App } from './app.ts';
 import type { Env } from './env.ts';
-import { errorResponse, newRouter, type Ctx } from './http.ts';
+import { cookieValue, errorResponse, newRouter, SESSION_COOKIE, type Ctx } from './http.ts';
 import { handleMcp } from './mcp.ts';
 import { oidcRoutes } from './oidc/routes.ts';
+import { authenticateApiKey } from './services/access.ts';
 import { pruneAuditLogs } from './services/audit.ts';
+import { validateSession } from './services/sessions.ts';
 import { ApiError, HOUR, rateLimitKey, safeEqual } from './util.ts';
 
 const CLIENT_HEADERS = { ip: 'x-authflair-ip', country: 'x-authflair-country', city: 'x-authflair-city' };
@@ -41,6 +43,14 @@ export class AuthDO extends DurableObject<Env> {
     return this.router.fetch(request);
   }
 
+  /** For the Worker, before it accepts a large body. The request itself is still checked in full afterwards. */
+  async isSignedIn({ cookie, key }: { cookie: string | null; key: string | null }): Promise<boolean> {
+    const { app } = this;
+    if (key) return authenticateApiKey(app, key, { ip: '', userAgent: '', country: '', city: '' }).then(() => true, () => false);
+    const token = cookieValue(cookie, app.cookieName(SESSION_COOKIE));
+    return token !== undefined && (await validateSession(app.db, token)) !== undefined;
+  }
+
   /** Hourly cleanup. Everything it deletes has already stopped working. */
   override async alarm(): Promise<void> {
     const { db, keys } = this.app;
@@ -58,6 +68,8 @@ export class AuthDO extends DurableObject<Env> {
   }
 }
 
+const auth = (env: Env) => env.AUTH.get(env.AUTH.idFromName('main'));
+
 const SERVER_PATHS = /^\/(api|\.well-known|mcp|healthz|livez|authorize)(\/|$)/;
 
 const PAGE_HEADERS: Record<string, string> = {
@@ -69,14 +81,19 @@ const PAGE_HEADERS: Record<string, string> = {
   'cross-origin-opener-policy': 'same-origin',
 };
 
+const UPLOAD_PATHS = /^\/api\/(users\/me\/profile-picture|admin\/users\/[^/]+\/profile-picture|admin\/clients\/[^/]+\/logo)$/;
+
 /** The most a request body may be, by path. Only the import needs a lot, and only whoever has the setup token may send that much. */
-function bodyLimit(request: Request, pathname: string, env: Env): number {
+async function bodyLimit(request: Request, pathname: string, env: Env): Promise<number> {
   if (pathname === '/api/setup/import' && env.SETUP_TOKEN && safeEqual(request.headers.get('authorization') ?? '', `Bearer ${env.SETUP_TOKEN}`)) {
     return 50 * 1024 * 1024;
   }
-  // Only uploads get more, and only from someone who at least claims to be signed in.
-  const upload = /^\/api\/(users\/me\/profile-picture|admin\/users\/[^/]+\/profile-picture|admin\/clients\/[^/]+\/logo)$/.test(pathname);
-  if (upload && (request.headers.has('cookie') || request.headers.has('x-api-key'))) return 2 * 1024 * 1024 + 64 * 1024;
+  // Only pictures get more, and only from someone who is signed in. That is asked before the body is sent on, so strangers can't fill the memory
+  // everyone shares.
+  if (UPLOAD_PATHS.test(pathname) && /^multipart\/form-data\b/i.test(request.headers.get('content-type') ?? '')) {
+    const caller = { cookie: request.headers.get('cookie'), key: request.headers.get('x-api-key') };
+    if ((caller.cookie || caller.key) && (await auth(env).isSignedIn(caller))) return 2 * 1024 * 1024 + 64 * 1024;
+  }
   return pathname.startsWith('/api/oidc/') || pathname === '/authorize' ? 64 * 1024 : 256 * 1024;
 }
 
@@ -137,10 +154,10 @@ export default {
       if (allowed && !allowed.success) {
         return Response.json({ title: 'Too Many Requests', status: 429, detail: 'Too many requests. Wait a minute and try again.', code: 'rate_limited' }, { status: 429, headers: { 'retry-after': '60' } });
       }
-      const body = request.body ? await readBody(request, bodyLimit(request, url.pathname, env)) : null;
+      const body = request.body ? await readBody(request, await bodyLimit(request, url.pathname, env)) : null;
       if (body === undefined) return Response.json({ title: 'Payload Too Large', status: 413, detail: 'The request is too large', code: 'invalid_request_body' }, { status: 413 });
       headers.delete('content-length');
-      const stub = env.AUTH.get(env.AUTH.idFromName('main'));
+      const stub = auth(env);
       if (url.pathname === '/.well-known/authflair-health') return health(env, await stub.fetch(new Request(url, { headers })));
       response = await stub.fetch(new Request(request.url, { method: request.method, headers, body, redirect: 'manual' }));
       response = new Response(response.body, response);

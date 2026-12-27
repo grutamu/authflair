@@ -173,10 +173,10 @@ function nextStep(app: App, request: AuthorizeRequest, client: ClientRow, browse
   if (request.scopes.includes('offline_access') && Date.now() - session.sudo_at > SUDO_MAX_AGE) return 'reauthenticate';
 
   if (interaction?.consentUser === user.id) return 'done';
-  const allowed = client.skip_consent || hasConsent(app.db, user.id, client.id, request.scopes);
-  // Someone with a stolen cookie may not let new apps in, or give an app more than it had.
-  if (!allowed && Date.now() - session.authenticated_at > SUDO_MAX_AGE) return 'reauthenticate';
-  return allowed && !request.prompt.includes('consent') ? 'done' : 'consent';
+  const known = hasConsent(app.db, user.id, client.id, request.scopes);
+  // Someone with a stolen cookie may not let new apps in, or give an app more than it had. That includes apps nobody is asked about.
+  if (!known && Date.now() - session.authenticated_at > SUDO_MAX_AGE) return 'reauthenticate';
+  return (known || client.skip_consent) && !request.prompt.includes('consent') ? 'done' : 'consent';
 }
 
 async function issueCode(app: App, request: AuthorizeRequest, client: ClientRow, browser: Required<Pick<Browser, 'session' | 'user'>>, meta: Meta): Promise<AuthorizeOutcome> {
@@ -184,6 +184,7 @@ async function issueCode(app: App, request: AuthorizeRequest, client: ClientRow,
   const { session, user } = browser;
   // Every code is stored and logged, so there is a limit to how many one account can ask for.
   app.limiter.check(`authorize-user:${user.id}`, 60, MINUTE);
+  app.limiter.check(`authorize-user-hour:${user.id}`, 600, HOUR);
   const code = randomToken();
   const codeHash = await hash(code);
   db.tx(() => {
@@ -342,7 +343,7 @@ export async function startDeviceAuthorization(app: App, request: Request, meta:
 function findDeviceCode(app: App, principal: Principal, code: string) {
   const row = app.db.get<DeviceCodeRow>(`SELECT * FROM device_codes WHERE user_code = ? AND status = 'pending' AND expires_at > ?`, normalizeCode(code), Date.now());
   const client = row && getClientRow(app.db, row.client_id);
-  if (!row || !client || client.disabled) throw new ApiError(400, 'oidc_invalid_device_code', 'This code is invalid or has expired');
+  if (!row || !client || client.disabled || !client.device_code_enabled) throw new ApiError(400, 'oidc_invalid_device_code', 'This code is invalid or has expired');
   if (!mayUseClient(app.db, principal.user.id, client.id)) throw new ApiError(403, 'oidc_access_denied', `You don’t have access to ${client.name}`);
   return { row, client, scopes: row.scope.split(' ').filter(Boolean) };
 }

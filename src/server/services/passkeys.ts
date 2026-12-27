@@ -7,7 +7,7 @@ import type { DB } from '../db.ts';
 import { ApiError, base64url, forbidden, fromBase64, invalid, iso, isoOrNull, MINUTE, notFound, utf8, type Meta } from '../util.ts';
 import { audit } from './audit.ts';
 import { configFlag, getConfig } from './config.ts';
-import { createSession, refreshAuthentication } from './sessions.ts';
+import { createSession, prepareElevation, type SessionCookie } from './sessions.ts';
 import { getUserRow, type UserRow } from './users.ts';
 
 const CEREMONY_TIMEOUT = 5 * MINUTE;
@@ -137,7 +137,8 @@ export async function finishRegistration(app: App, principal: Principal, challen
 
   const id = crypto.randomUUID();
   const provider = PROVIDERS[aaguid];
-  db.tx(() => {
+  const elevate = await prepareElevation(db, principal.session!.id);
+  const session = db.tx(() => {
     confirm(principal);
     useChallenge(db, challenge);
     assertMayEnroll(principal, rows(db, user.id).length);
@@ -149,11 +150,12 @@ export async function finishRegistration(app: App, principal: Principal, challen
       backup_eligible: synced ? 1 : 0, backed_up: credentialBackedUp ? 1 : 0, created_at: Date.now(), last_used_at: null,
     });
     // The new passkey was just used on this device, so it counts as proof for this session.
-    refreshAuthentication(db, principal.session!.id);
+    const cookie = elevate();
     db.run('UPDATE sessions SET may_enroll = 0 WHERE id = ?', principal.session!.id);
     audit(db, 'PASSKEY_ADDED', principal.meta, user, { passkeyName }, principal);
+    return cookie;
   });
-  return toDto(db.get<PasskeyRow>('SELECT * FROM passkeys WHERE id = ?', id)!);
+  return { passkey: toDto(db.get<PasskeyRow>('SELECT * FROM passkeys WHERE id = ?', id)!), session };
 }
 
 export function insertPasskey(db: DB, row: PasskeyRow): void {
@@ -206,6 +208,7 @@ export const startLogin = (app: App) => assertionOptions(app, 'login');
 
 export async function finishLogin(app: App, meta: Meta, challengeId: string, response: AuthenticationResponseJSON, remember: boolean) {
   const user = await verifyAssertion(app, await openChallenge(app, 'login', challengeId), response);
+  app.limiter.check(`login-user:${user.id}`, 60, 60 * MINUTE);
   const session = await createSession(app, user.id, 'phr', meta, { remember });
   audit(app.db, 'SIGN_IN', meta, user);
   return { user, session };
@@ -214,11 +217,11 @@ export async function finishLogin(app: App, meta: Meta, challengeId: string, res
 export const startReauthentication = (app: App, principal: Principal) =>
   assertionOptions(app, 'reauthenticate', principal.session!.id, principal.user.id);
 
-export async function finishReauthentication(app: App, principal: Principal, challengeId: string, response: AuthenticationResponseJSON) {
+export async function finishReauthentication(app: App, principal: Principal, challengeId: string, response: AuthenticationResponseJSON): Promise<SessionCookie> {
   const challenge = await openChallenge(app, 'reauthenticate', challengeId, principal.session!.id);
   const user = await verifyAssertion(app, challenge, response);
   if (user.id !== principal.user.id) throw new ApiError(401, 'webauthn_authentication_failed', 'That passkey belongs to another account');
-  refreshAuthentication(app.db, principal.session!.id);
+  return (await prepareElevation(app.db, principal.session!.id))();
 }
 
 export function renamePasskey(db: DB, userId: string, id: string, name: unknown): PasskeyDto {

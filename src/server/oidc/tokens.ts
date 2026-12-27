@@ -3,7 +3,7 @@ import { audit } from '../services/audit.ts';
 import { getClientRow, mayUseClient, type ClientRow } from '../services/clients.ts';
 import { getActiveSession } from '../services/sessions.ts';
 import { getUserRow, type UserRow } from '../services/users.ts';
-import { base64url, hash, MINUTE, OAuthError, randomToken, sha256, type Meta } from '../util.ts';
+import { base64url, hash, HOUR, MINUTE, OAuthError, randomToken, sha256, type Meta } from '../util.ts';
 import { userClaims } from './claims.ts';
 import { authenticateClient, readForm } from './client-auth.ts';
 
@@ -22,6 +22,11 @@ export interface GrantRow {
   created_at: number;
   expires_at: number;
 }
+
+/** Sign-ins of one user to one app that are kept at once. The oldest one gives way. */
+const MAX_GRANTS = 50;
+/** Used refresh tokens that are remembered per sign-in, to notice when one of them is used again. */
+const MAX_ROTATED = 50;
 
 const invalidGrant = (description: string) => new OAuthError('invalid_grant', description);
 
@@ -47,6 +52,10 @@ function createGrant(app: App, client: ClientRow, input: Omit<GrantRow, 'id' | '
   app.db.run(
     'INSERT INTO grants (id, client_id, user_id, session_id, scope, auth_time, amr, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     grant.id, grant.client_id, grant.user_id, grant.session_id, grant.scope, grant.auth_time, grant.amr, grant.created_at, grant.expires_at,
+  );
+  app.db.run(
+    'DELETE FROM grants WHERE id IN (SELECT id FROM grants WHERE user_id = ? AND client_id = ? ORDER BY expires_at DESC, rowid DESC LIMIT -1 OFFSET ?)',
+    grant.user_id, client.id, MAX_GRANTS,
   );
   return grant;
 }
@@ -175,6 +184,7 @@ async function refresh(app: App, client: ClientRow, form: Map<string, string>, m
       return { ok: false, error: bad() };
     }
     app.limiter.check(`refresh:${grant.id}`, 30, 10 * MINUTE);
+    app.limiter.check(`refresh-user:${grant.user_id}:${client.id}`, 300, HOUR);
     const requested = form.get('scope')?.split(' ').filter(Boolean);
     const granted = grant.scope.split(' ');
     if (requested?.some((scope) => !granted.includes(scope))) {
@@ -185,6 +195,10 @@ async function refresh(app: App, client: ClientRow, form: Map<string, string>, m
     // A retry within the grace period leaves two successors, and one could be a thief's. The first one that is used wins,
     // and using the other afterwards counts as reuse.
     if (token.parent_hash) db.run('UPDATE refresh_tokens SET rotated_at = 0 WHERE parent_hash = ? AND token_hash <> ? AND rotated_at IS NULL', token.parent_hash, tokenHash);
+    db.run(
+      'DELETE FROM refresh_tokens WHERE token_hash IN (SELECT token_hash FROM refresh_tokens WHERE grant_id = ? AND rotated_at IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?)',
+      grant.id, MAX_ROTATED,
+    );
     return { ok: true, grant, user, scope: requested?.length ? requested.join(' ') : grant.scope };
   });
   if (!outcome.ok) throw outcome.error;
@@ -263,7 +277,8 @@ export async function verifyAccessToken(app: App, token: string) {
   const user = grant && getUserRow(app.db, grant.user_id);
   if (!grant || !client || client.disabled || !user) throw bad();
   try {
-    assertGrantUsable(app, grant, true);
+    // The token's own scope counts, because an app can ask for one without offline_access.
+    assertGrantUsable(app, { ...grant, scope: String(payload.scope ?? '') }, true);
   } catch {
     throw bad();
   }
@@ -316,7 +331,9 @@ export async function handleRevoke(app: App, request: Request, meta: Meta): Prom
   const token = form.get('token') ?? '';
   let grantId: string | undefined;
   if (token.split('.').length === 3) {
-    grantId = await verifyAccessToken(app, token).then((result) => result.grant.id, () => undefined);
+    // Also when the token has stopped working for another reason, since that may not be for good.
+    const jti = await app.keys.verify(token, app.issuer, ACCESS_TOKEN_TYPE).then((payload) => payload.jti, () => undefined);
+    grantId = jti && app.db.get<{ grant_id: string }>('SELECT grant_id FROM access_tokens WHERE jti = ?', jti)?.grant_id;
   } else {
     grantId = app.db.get<{ grant_id: string }>('SELECT grant_id FROM refresh_tokens WHERE token_hash = ?', await hash(token))?.grant_id;
   }

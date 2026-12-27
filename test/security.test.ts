@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { confirm, type App, type Principal } from '../src/server/app.ts';
 import { createApiKey, createApiKeySchema, createLoginCode, createSignupToken, createSignupTokenSchema } from '../src/server/services/access.ts';
 import { createClient, createClientSchema, createSecret, createSecretSchema } from '../src/server/services/clients.ts';
+import { parseNetworks } from '../src/server/network.ts';
 import { sniffImage } from '../src/server/services/images.ts';
 import type { SessionRow } from '../src/server/services/sessions.ts';
 import { getUserRow } from '../src/server/services/users.ts';
@@ -350,6 +351,8 @@ describe('a stolen cookie and apps', () => {
     for (const params of [{}, { prompt: 'login' }, { max_age: '0' }]) {
       const id = await start(thief, client.id, params);
       await reauthenticate(admin.browser, admin.passkey);
+      // Even with the session's new cookie, the request still wants a proof of its own.
+      thief.cookies.set('__Host-session', admin.browser.cookies.get('__Host-session')!);
       expect(await stepOf(thief, id)).toBe('reauthenticate');
       expect(locationOf(await thief.fetch(`/authorize?interaction=${id}`)).searchParams.get('code')).toBeNull();
     }
@@ -476,12 +479,16 @@ describe('what the Worker lets through', () => {
     expect((await send({})).headers.get('location')).toBe(`${ORIGIN}/api/oidc/token`);
   });
 
-  it('large bodies only for uploads by someone who is signed in', async () => {
-    const send = async (path: string, headers: Record<string, string> = {}) =>
-      (await exports.default.fetch(new Request(ORIGIN + path, { method: 'POST', headers: { origin: ORIGIN, ...headers }, body: new Uint8Array(1_000_000) }))).status;
-    expect(await send('/api/nonexistent/logo', { cookie: 'a=b' })).toBe(413);
+  it('large bodies only for pictures by someone who is signed in', async () => {
+    const send = async (path: string, headers: Record<string, string> = {}, type = 'multipart/form-data; boundary=x') =>
+      (await exports.default.fetch(new Request(ORIGIN + path, { method: 'POST', headers: { origin: ORIGIN, 'content-type': type, ...headers }, body: new Uint8Array(1_000_000) }))).status;
+    const cookie = [...admin.browser.cookies].map(([name, value]) => `${name}=${value}`).join('; ');
+    expect(await send('/api/nonexistent/logo', { cookie })).toBe(413);
     expect(await send('/api/admin/clients/x/logo')).toBe(413);
-    expect(await send('/api/admin/clients/x/logo', { cookie: 'a=b' })).toBe(401);
+    expect(await send('/api/admin/clients/x/logo', { cookie: '__Host-session=a.b' })).toBe(413);
+    expect(await send('/api/admin/clients/x/logo', { 'x-api-key': 'made-up' })).toBe(413);
+    expect(await send('/api/admin/clients/x/logo', { cookie }, 'application/json')).toBe(413);
+    expect(await send('/api/admin/clients/x/logo', { cookie })).toBe(404);
   });
 
   it('a malformed passkey answer is refused like a wrong one', async () => {
@@ -505,5 +512,153 @@ describe('apps', () => {
     const response = await admin.browser.fetch(`/api/oidc/end-session?${new URLSearchParams({ id_token_hint: body.id_token, post_logout_redirect_uri: 'https://app.example.com/bye' })}`);
     expect(locationOf(response).href).toBe(`${ORIGIN}/logout`);
     expect(await status(admin.browser, '/api/users/me')).toBe(200);
+  });
+});
+
+describe('a stolen cookie and the victim’s passkey', () => {
+  const steal = () => {
+    const thief = new Browser('198.51.100.77');
+    for (const [name, value] of admin.browser.cookies) thief.cookies.set(name, value);
+    return thief;
+  };
+
+  it('proving a passkey signs out copies of the cookie, for whatever it was asked', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true });
+    const prove: ((id?: string) => Promise<unknown>)[] = [
+      () => reauthenticate(admin.browser, admin.passkey),
+      async () => reauthenticate(admin.browser, admin.passkey, locationOf(await admin.browser.fetch(authorizeUrl(client.id, { prompt: 'login' }))).pathname.split('/')[2]!),
+      () => registerPasskey(admin.browser),
+    ];
+    for (const run of prove) {
+      const thief = steal();
+      expect(await status(thief, '/api/users/me')).toBe(200);
+      await run();
+      expect(await status(thief, '/api/users/me')).toBe(401);
+      expect(await status(thief, '/api/webauthn/register/start', { method: 'POST' })).toBe(401);
+      expect(await status(admin.browser, '/api/users/me')).toBe(200);
+    }
+  });
+
+  it('keeps the session itself, and what was signed in with it', async () => {
+    const client = await addClient(admin.browser);
+    const { body } = await exchange((await authorize(admin.browser, client.id)).get('code')!, client);
+    await reauthenticate(admin.browser, admin.passkey);
+    expect((await userinfo(body.access_token)).status).toBe(200);
+    expect(await admin.browser.get('/api/sessions')).toHaveLength(1);
+  });
+
+  it('can’t open apps the user never used, even if those ask nobody for permission', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true });
+    await sql('UPDATE sessions SET sudo_at = 0, authenticated_at = authenticated_at - 3600000');
+    expect(locationOf(await admin.browser.fetch(authorizeUrl(client.id))).searchParams.get('code')).toBeNull();
+  });
+
+  it('can’t delete signup links', async () => {
+    const { id } = await admin.browser.post('/api/admin/signup-tokens', { ttl: '1h' });
+    await staleCookie();
+    expect(await status(admin.browser, `/api/admin/signup-tokens/${id}`, { method: 'DELETE' })).toBe(403);
+    await reauthenticate(admin.browser, admin.passkey);
+    expect(await status(admin.browser, `/api/admin/signup-tokens/${id}`, { method: 'DELETE' })).toBe(204);
+  });
+});
+
+describe('API keys of admins', () => {
+  const day = 86400_000;
+  const onlyFrom = (list: string) => runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), (instance) => {
+    (instance as unknown as { app: { adminNetworks: unknown } }).app.adminNetworks = parseNetworks(list);
+  });
+
+  it('can’t be renewed from where admin permissions don’t work', async () => {
+    const { apiKey } = await admin.browser.post('/api/api-keys', { name: 'at home', scopes: ['users:write'], expiresAt: new Date(Date.now() + day).toISOString() });
+    await onlyFrom('203.0.113.0/24');
+    const away = new Browser('198.51.100.20');
+    await signIn(away, admin.passkey);
+    const renew = { json: { expiresAt: new Date(Date.now() + 2 * day).toISOString() } };
+    expect(await status(away, `/api/api-keys/${apiKey.id}/renew`, renew)).toBe(400);
+    expect(await status(admin.browser, `/api/api-keys/${apiKey.id}/renew`, renew)).toBe(200);
+  });
+
+  it('don’t get admin permissions when the admin is demoted in the meantime', async () => {
+    const outcome = await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), async (instance) => {
+      const { app } = instance as unknown as { app: App };
+      const now = Date.now();
+      let looked = 0;
+      const all = new Set([...ADMIN_SCOPES, ...ACCOUNT_SCOPES, ...SESSION_SCOPES]);
+      const principal: Principal = {
+        kind: 'session', user: getUserRow(app.db, admin.user.id)!, session: { id: 'x', sudo_at: now } as SessionRow, scopes: all,
+        meta: { ip: '', country: '', city: '', userAgent: '' }, used: new Set(['account:session']),
+        // Demoted after the first look.
+        reload: () => ({ scopes: looked++ < 2 ? all : new Set([...ACCOUNT_SCOPES, ...SESSION_SCOPES]) }),
+      };
+      const input = createApiKeySchema.parse({ name: 'late key', scopes: ['users:write'], expiresAt: new Date(now + day).toISOString() });
+      return createApiKey(app, principal, input).then(() => 'created', (error: { code?: string }) => error.code);
+    });
+    expect(outcome).toBe('invalid_api_key_scope');
+    expect(await sql('SELECT id FROM api_keys')).toEqual([]);
+  });
+});
+
+describe('what one account can store', () => {
+  const count = async (table: string) => (await sql(`SELECT COUNT(*) AS n FROM ${table}`))[0]!.n as number;
+
+  it('is limited for refresh tokens, and using an old one again is still noticed', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true });
+    let { refresh_token: current } = (await exchange((await authorize(admin.browser, client.id, { scope: 'openid offline_access' })).get('code')!, client)).body;
+    const used: string[] = [];
+    for (let i = 0; i < 70; i++) {
+      // A new instance of the limiter, as after ten minutes.
+      if (i % 25 === 24) await runInDurableObject(env.AUTH.get(env.AUTH.idFromName('main')), (instance) => void (instance as unknown as { app: { limiter: { windows: Map<string, unknown> } } }).app.limiter.windows.clear());
+      used.push(current);
+      const response = await refreshWith(current, client);
+      expect(response.status).toBe(200);
+      current = response.body.refresh_token;
+    }
+    expect(await count('refresh_tokens')).toBeLessThanOrEqual(52);
+    // Far enough back to be past the grace period for retries.
+    expect((await refreshWith(used.at(-30)!, client)).body.error).toBe('invalid_grant');
+    expect((await refreshWith(current, client)).body.error).toBe('invalid_grant');
+  });
+
+  it('is limited for sign-ins to an app, sessions, and refreshes per hour', async () => {
+    const bob = await addUser(admin.browser, 'bob');
+    const client = await addClient(admin.browser, { skipConsent: true });
+    const tokens: string[] = [];
+    for (let i = 0; i < 55; i++) tokens.push((await exchange((await authorize(bob.browser, client.id)).get('code')!, client)).body.refresh_token);
+    expect(await count('grants')).toBe(50);
+    expect((await refreshWith(tokens[0]!, client)).status).toBe(400);
+    expect((await refreshWith(tokens.at(-1)!, client)).status).toBe(200);
+    for (let i = 0; i < 55; i++) await signIn(new Browser(`198.51.100.${i}`), bob.passkey);
+    expect(await sql(`SELECT COUNT(*) AS n FROM sessions WHERE user_id = '${bob.user.id}'`)).toEqual([{ n: 50 }]);
+  });
+});
+
+describe('a user’s own activity log', () => {
+  it('doesn’t say who or where the admins are', async () => {
+    const bob = await addUser(admin.browser, 'bob');
+    const log = JSON.stringify(await bob.browser.get('/api/audit-logs?search=203.0.113.7&sort[column]=ipAddress'));
+    expect(log).toContain('ACCOUNT_CREATED');
+    expect(log).toContain(bob.browser.ip);
+    for (const secret of [admin.browser.ip + '"', admin.user.id, 'ada']) expect(log).not.toContain(secret);
+  });
+});
+
+describe('small things', () => {
+  it('a token asked for without offline_access ends with the session, and revoking it still works', async () => {
+    const client = await addClient(admin.browser, { skipConsent: true, accessTokenDurationMinutes: 120 });
+    const { body } = await exchange((await authorize(admin.browser, client.id, { scope: 'openid offline_access' })).get('code')!, client);
+    const narrow = (await refreshWith(body.refresh_token, client, { scope: 'openid' })).body;
+    await sql('UPDATE sessions SET expires_at = 1');
+    expect((await userinfo(narrow.access_token)).status).toBe(401);
+    await exports.default.fetch(new Request(`${ORIGIN}/api/oidc/revoke`, { method: 'POST', body: new URLSearchParams({ token: narrow.access_token, client_id: client.id, client_secret: client.secret }) }));
+    expect(await sql('SELECT id FROM grants')).toEqual([]);
+  });
+
+  it('people who may not edit their profile can’t change their picture either', async () => {
+    const bob = await addUser(admin.browser, 'bob');
+    await patch(admin.browser, '/api/admin/application-configuration', { allowOwnAccountEdit: 'false' });
+    const body = new FormData();
+    body.set('file', new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'a.png'));
+    expect(await status(bob.browser, '/api/users/me/profile-picture', { method: 'PUT', body })).toBe(403);
+    expect(await status(bob.browser, '/api/users/me/profile-picture', { method: 'DELETE' })).toBe(403);
   });
 });
