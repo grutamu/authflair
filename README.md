@@ -29,34 +29,22 @@ and D1 has no interactive transactions. A Durable Object runs them synchronously
 
 ## Deploy
 
-You need a Cloudflare account with R2 enabled and a domain on it.
+You need a Cloudflare account with R2 enabled and a domain on it. Choose the hostname carefully: passkeys are tied to it and stop working if it changes.
 
 ```sh
-npm install
+npm ci
 npx wrangler login
-npx wrangler r2 bucket create authflair-images
-cp wrangler.jsonc wrangler.production.jsonc     # git-ignored
+npm run deploy -- auth.example.com
 ```
 
-In `wrangler.production.jsonc`, set `APP_URL` to `https://auth.example.com` and add a route:
-
-```jsonc
-"routes": [{ "pattern": "auth.example.com", "custom_domain": true }],
-```
-
-Choose the hostname carefully. Passkeys are tied to it and stop working if it changes.
+This creates the bucket, the secrets and the Worker, and points the hostname at it. Then open the site, enter the `SETUP_TOKEN` from
+`.secrets/authflair.json`, and add your passkey. Afterwards, remove the token from the server:
 
 ```sh
-npm run deploy
-openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY --config wrangler.production.jsonc
-openssl rand -base64 32 | tee setup-token.txt | npx wrangler secret put SETUP_TOKEN --config wrangler.production.jsonc
+npx wrangler secret delete SETUP_TOKEN --name authflair
 ```
 
-Until both secrets are set, every request fails. Then open the site, enter the setup token and add your passkey. Afterwards, remove the token:
-
-```sh
-npx wrangler secret delete SETUP_TOKEN --config wrangler.production.jsonc && rm setup-token.txt
-```
+Run the same deploy command again to update. Add `--name` to run a second instance next to it.
 
 Keep a copy of `ENCRYPTION_KEY`. Without it the stored signing key can't be read.
 
@@ -70,7 +58,7 @@ Add it under **Admin → Apps**. Most apps only need the issuer (your `APP_URL`)
 
 ## Lost every admin passkey?
 
-Set `SETUP_TOKEN` again, then:
+Set `SETUP_TOKEN` again with `npx wrangler secret put SETUP_TOKEN --name authflair`, then:
 
 ```sh
 SETUP_TOKEN=... npm run recover -- https://auth.example.com

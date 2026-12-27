@@ -35,7 +35,7 @@
     "check": "tsc -p . && tsc -p src/ui && tsc -p test",
     "test": "vitest run",
     "test:e2e": "node test/e2e/run.mjs",
-    "deploy": "npm run check && npm test && vite build && wrangler deploy --config wrangler.production.jsonc",
+    "deploy": "node scripts/deploy.mjs",
     "import": "node scripts/import-pocket-id.mjs",
     "recover": "node scripts/recover.mjs"
   },
