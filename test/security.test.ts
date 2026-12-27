@@ -9,6 +9,7 @@ import { createClient, createClientSchema, createSecret, createSecretSchema } fr
 import { sniffImage } from '../src/server/services/images.ts';
 import type { SessionRow } from '../src/server/services/sessions.ts';
 import { getUserRow } from '../src/server/services/users.ts';
+import { RateLimiter } from '../src/server/util.ts';
 import { ACCOUNT_SCOPES, ADMIN_SCOPES, SESSION_SCOPES } from '../src/shared/scopes.ts';
 import {
   addClient, addUser, authorize, authorizeUrl, b64url, Browser, CALLBACK, decode, exchange, locationOf, ORIGIN, reauthenticate, refreshWith, registerPasskey, setUp, sha256, signIn,
@@ -454,6 +455,17 @@ describe('tokens without offline_access', () => {
     expect((await userinfo(body.access_token)).status).toBe(401);
     await runDurableObjectAlarm(env.AUTH.get(env.AUTH.idFromName('main')));
     expect(await sql('SELECT id FROM grants')).toEqual([]);
+  });
+});
+
+describe('the rate limiter', () => {
+  it('neither grows nor slows down with the number of networks', () => {
+    const limiter = new RateLimiter();
+    const started = performance.now();
+    for (let i = 0; i < 200_000; i++) limiter.check(`login:${i}`, 1, 60_000);
+    expect(limiter.size).toBe(RateLimiter.MAX_WINDOWS);
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(() => limiter.check('login:199999', 1, 60_000)).toThrow('Too many attempts');
   });
 });
 

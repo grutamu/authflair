@@ -32,4 +32,7 @@ Only test against an instance you run yourself.
   deployed. Seven packages and what they depend on end up in the server and the interface. The job with the Cloudflare token runs none of them.
 - Someone with a signup link can pick a username that exists in one of your apps but not here. Only give signup links to people you trust.
 - Many networks together can temporarily use up the slots for "approve on another device" and device codes. Signing in with a passkey still works.
+- Cloudflare's free Workers plan stops serving after 100,000 requests a day. Someone who wants to can use those up and block sign-in until midnight UTC.
+  A [rate limiting rule](https://developers.cloudflare.com/waf/rate-limiting-rules/) for the hostname slows a single attacker down. The paid plan has no such
+  daily limit.
 - All requests go through one Durable Object. It is made for households and small groups, not for thousands of users.

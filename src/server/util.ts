@@ -98,17 +98,30 @@ export const isoOrNull = (ms: number | null | undefined) => (ms == null ? null :
 export const isUuid = (value: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 
-/** Fixed-window limiter. A single Durable Object serves every request, so memory is enough. */
+/**
+ * Fixed-window limiter. A single Durable Object serves every request, so memory is enough.
+ * Someone with a large IPv6 range can make up any number of networks, so neither the memory nor the time spent on cleaning up may grow with them.
+ */
 export class RateLimiter {
+  static readonly MAX_WINDOWS = 50_000;
   private windows = new Map<string, { count: number; resetsAt: number }>();
+  private nextSweep = 0;
+
+  get size(): number {
+    return this.windows.size;
+  }
 
   check(key: string, limit: number, windowMs: number): void {
     const now = Date.now();
-    if (this.windows.size > 10_000) {
+    if (now >= this.nextSweep) {
       for (const [k, w] of this.windows) if (w.resetsAt <= now) this.windows.delete(k);
+      this.nextSweep = now + MINUTE;
     }
     let window = this.windows.get(key);
     if (!window || window.resetsAt <= now) {
+      this.windows.delete(key);
+      // Makes room by forgetting the oldest one. Codes and secrets are too long to guess even without a limit.
+      if (this.windows.size >= RateLimiter.MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
       window = { count: 0, resetsAt: now + windowMs };
       this.windows.set(key, window);
     }
