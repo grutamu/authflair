@@ -34,6 +34,9 @@ async function send(method: string, path: string, body?: unknown): Promise<any> 
   return data;
 }
 
+/** Sends a raw GET without triggering interactive passkey prompts (used for speculative boot prefetches). */
+export const rawGet = <T = any>(path: string): Promise<T> => send('GET', path);
+
 /** Sends a request. When the server wants the passkey again first, asks for it and then repeats the request. */
 export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
   try {

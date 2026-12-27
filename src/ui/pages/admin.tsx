@@ -1,8 +1,9 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Claim, Client, Group, GroupDetail, Paginated, Passkey, Session, Setting, SignupLink, User } from '../../shared/types.ts';
 import { api } from '../api.ts';
 import { Action, AppPin, Check, ConfirmButton, DialogButton, Field, Form, Link, Loading, Notice, Pager, Reveal, TextArea, UserPin } from '../components.tsx';
 import { date, dateTime, navigate, refreshState, relative, useApi, useAppState } from '../state.ts';
+import { createDebouncer, type Debouncer } from '../util.ts';
 import { AuditTable, eventName, PictureEditor, SessionRow } from './account.tsx';
 
 const SECTIONS = [['users', 'Users'], ['groups', 'Groups'], ['apps', 'Apps'], ['invites', 'Invites'], ['audit', 'Audit log'], ['settings', 'Settings']] as const;
@@ -27,12 +28,30 @@ export function AdminPages({ path: [section = 'users', id] }: { path: string[] }
   );
 }
 
+function useDebouncedSearch(onSearch: (value: string) => void) {
+  const [input, setInput] = useState('');
+  const callbackRef = useRef(onSearch);
+  callbackRef.current = onSearch;
+  const debouncerRef = useRef<Debouncer<string> | undefined>(undefined);
+  if (!debouncerRef.current) {
+    debouncerRef.current = createDebouncer<string>((value) => callbackRef.current(value));
+  }
+  useEffect(() => () => debouncerRef.current?.cancel(), []);
+  const update = (value: string) => {
+    setInput(value);
+    debouncerRef.current!.schedule(value);
+  };
+  return [input, update] as const;
+}
+
 function useList<T>(path: string) {
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState('');
-  const result = useApi<Paginated<T>>(`${path}?pagination[limit]=25&pagination[page]=${page}&search=${encodeURIComponent(search)}`);
-  const box = <input type="search" placeholder="Search" aria-label="Search" value={search} onInput={(event) => { setPage(1); setSearch(event.currentTarget.value); }} />;
-  return { ...result, box, pager: result.data && <Pager pagination={result.data.pagination} onPage={setPage} /> };
+  const [query, setQuery] = useState({ page: 1, search: '' });
+  const [input, setInput] = useDebouncedSearch((search) =>
+    setQuery((current) => (current.search === search ? current : { page: 1, search })),
+  );
+  const result = useApi<Paginated<T>>(`${path}?pagination[limit]=25&pagination[page]=${query.page}&search=${encodeURIComponent(query.search)}`);
+  const box = <input type="search" placeholder="Search" aria-label="Search" value={input} onInput={(event) => setInput(event.currentTarget.value)} />;
+  return { ...result, box, pager: result.data && <Pager pagination={result.data.pagination} onPage={(page) => setQuery((current) => ({ ...current, page }))} /> };
 }
 
 const text = (data: FormData, name: string) => String(data.get(name) ?? '').trim();
@@ -477,13 +496,14 @@ const FILTER_EVENTS = ['SIGN_IN', 'TOKEN_SIGN_IN', 'REMOTE_SIGN_IN', 'CLIENT_AUT
 function AuditPage() {
   const [event, setEvent] = useState('');
   const [search, setSearch] = useState('');
+  const [input, setInput] = useDebouncedSearch(setSearch);
   const path = `/api/admin/audit-logs?search=${encodeURIComponent(search)}${event ? `&filters[event]=${event}` : ''}`;
   return (
     <>
       <div class="heading">
         <h1>Audit log</h1>
         <div class="actions">
-          <input type="search" placeholder="Search" aria-label="Search" value={search} onInput={(e) => setSearch(e.currentTarget.value)} />
+          <input type="search" placeholder="Search" aria-label="Search" value={input} onInput={(e) => setInput(e.currentTarget.value)} />
           <select aria-label="Event" value={event} onChange={(e) => setEvent(e.currentTarget.value)}><option value="">All events</option>{FILTER_EVENTS.map((name) => <option key={name} value={name}>{eventName(name)}</option>)}</select>
         </div>
       </div>

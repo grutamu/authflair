@@ -1,14 +1,21 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { User } from '../shared/types.ts';
-import { api } from './api.ts';
+import { api, rawGet } from './api.ts';
+import { createPrefetchCache, initialPrefetchPath, type PrefetchResult } from './util.ts';
+
+export { date, dateTime, initialPrefetchPath, relative } from './util.ts';
 
 // Routing
 
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((listener) => listener());
-addEventListener('popstate', changed);
+addEventListener('popstate', () => {
+  clearPrefetch();
+  changed();
+});
 
 export function navigate(to: string, replace = false): void {
+  clearPrefetch();
   history[replace ? 'replaceState' : 'pushState'](null, '', to);
   scrollTo(0, 0);
   changed();
@@ -50,6 +57,7 @@ let state: AppState | undefined;
 const stateListeners = new Set<() => void>();
 
 export async function refreshState(): Promise<AppState> {
+  if (state !== undefined) clearPrefetch();
   state = await api<AppState>('GET', '/api/session');
   applyTheme(state.config);
   stateListeners.forEach((listener) => listener());
@@ -79,7 +87,20 @@ function applyTheme(config: Record<string, string>): void {
   document.title = config.appName ?? 'Authflair';
 }
 
-// Data
+// Data & speculative boot prefetch
+
+const prefetchCache = createPrefetchCache(rawGet);
+
+/** Starts fetching the primary GET resource for `pathname` in parallel with `/api/session`. */
+export function prefetchRoute(pathname: string): void {
+  const path = initialPrefetchPath(pathname);
+  if (path) prefetchCache.prefetch(path);
+}
+
+/** Consumes a one-shot prefetched GET request if one was started for `path`. */
+export const consumePrefetch = <T,>(path: string): Promise<PrefetchResult<T>> | undefined => prefetchCache.consume<T>(path);
+
+export const clearPrefetch = (): void => prefetchCache.clear();
 
 export interface Loaded<T> {
   data?: T;
@@ -88,7 +109,17 @@ export interface Loaded<T> {
 }
 
 export function useApi<T>(path: string | null): Loaded<T> {
-  const [result, setResult] = useState<{ path: string | null; data?: T; error?: Error }>({ path });
+  const initial = useRef<string | null>(null);
+  const [result, setResult] = useState<{ path: string | null; data?: T; error?: Error }>(() => {
+    if (path) {
+      const ready = prefetchCache.takeReady<T>(path);
+      if (ready) {
+        initial.current = path;
+        return { path, data: ready.data };
+      }
+    }
+    return { path };
+  });
   const load = async () => {
     if (!path) return;
     try {
@@ -99,29 +130,30 @@ export function useApi<T>(path: string | null): Loaded<T> {
     }
   };
   useEffect(() => {
+    if (initial.current !== null && initial.current === path) {
+      initial.current = null;
+      return;
+    }
+    initial.current = null;
     let current = true;
     if (path) {
-      api<T>('GET', path).then(
-        (data) => current && setResult({ path, data }),
-        (error: Error) => current && setResult({ path, error }),
-      );
+      const cached = prefetchCache.consume<T>(path);
+      const run = async () => {
+        if (cached) {
+          const hit = await cached;
+          if (!current) return;
+          if (hit.ok) {
+            setResult({ path, data: hit.data });
+            return;
+          }
+        }
+        const data = await api<T>('GET', path);
+        if (current) setResult({ path, data });
+      };
+      run().catch((error: Error) => current && setResult({ path, error }));
     }
     return () => void (current = false);
   }, [path]);
   // While another path loads, the previous list stays visible instead of flashing empty.
   return { data: result.data, error: result.path === path ? result.error : undefined, reload: load };
-}
-
-export const dateTime = (value: string) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-export const date = (value: string) => new Date(value).toLocaleDateString(undefined, { dateStyle: 'medium' });
-
-export function relative(value: string | null): string {
-  if (!value) return 'Never';
-  const minutes = Math.round((Date.parse(value) - Date.now()) / 60_000);
-  const format = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-  const size = Math.abs(minutes);
-  if (size < 1) return 'Just now';
-  if (size < 60) return format.format(minutes, 'minute');
-  if (size < 48 * 60) return format.format(Math.round(minutes / 60), 'hour');
-  return size < 60 * 24 * 60 ? format.format(Math.round(minutes / 1440), 'day') : date(value);
 }
