@@ -94,12 +94,13 @@ export function InteractionPage({ id }: { id: string }) {
   const failure = error && <Notice kind="error">{error}</Notice>;
   const otherAccount = <Action class="link" onError={setError} run={switchAccount}>Use another account</Action>;
 
+  // The key gives every step new buttons, so a click meant for the previous step can't answer the next one.
   switch (step) {
     case 'login':
-      return <Badge title={`Sign in to ${client.name}`} pins={pins}><SignIn interaction={interaction.id} onDone={async (proven) => { await refreshState(); await reload(proven); }} /></Badge>;
+      return <Badge key={step} title={`Sign in to ${client.name}`} pins={pins}><SignIn interaction={interaction.id} onDone={async (proven) => { await refreshState(); await reload(proven); }} /></Badge>;
     case 'select_account':
       return (
-        <Badge title={`Continue to ${client.name}`} pins={pins}>
+        <Badge key={step} title={`Continue to ${client.name}`} pins={pins}>
           {failure}
           <Action class="primary wide" onError={setError} run={() => answer({ action: 'continue' })}>Continue as {user!.displayName}</Action>
           <div class="alternatives">{otherAccount}</div>
@@ -107,7 +108,7 @@ export function InteractionPage({ id }: { id: string }) {
       );
     case 'reauthenticate':
       return (
-        <Badge title="Confirm it’s you" pins={pins}>
+        <Badge key={step} title="Confirm it’s you" pins={pins}>
           <p>{client.name} needs you to use your passkey again.</p>
           {failure}
           {hasPasskey
@@ -118,7 +119,7 @@ export function InteractionPage({ id }: { id: string }) {
       );
     case 'denied':
       return (
-        <Badge title={`No access to ${client.name}`} pins={pins}>
+        <Badge key={step} title={`No access to ${client.name}`} pins={pins}>
           <p>{user ? `${user.displayName} isn’t in a group that may use this app. Ask an admin for access.` : 'You can’t use this app.'}</p>
           {failure}
           <div class="alternatives">{otherAccount}<Action class="link" onError={setError} run={deny}>Back to {client.name}</Action></div>
@@ -126,7 +127,7 @@ export function InteractionPage({ id }: { id: string }) {
       );
     default:
       return (
-        <Badge title={`Allow ${client.name}?`} pins={pins}>
+        <Badge key={step} title={`Allow ${client.name}?`} pins={pins}>
           <p>{client.name} is asking for access to your account, <strong>{user!.displayName}</strong>.</p>
           <ScopeList scopes={interaction.scopes} chosen={chosen} onChange={setChosen} />
           {failure}
