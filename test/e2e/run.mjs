@@ -57,6 +57,40 @@ const step = async (name, run) => {
   }
 };
 const click = (page, name) => page.getByRole('button', { name, exact: true }).click();
+/**
+ * Clicks a button the moment `open` makes it appear, and again as the window comes to the front. Neither may reach the server, because the person can't
+ * have read the page by then (GHSA-hc9r-cfgp-8fg8).
+ */
+const ignoresEarlyClicks = async (page, name, endpoint, open) => {
+  const sent = [];
+  const onRequest = (request) => request.method() === 'POST' && endpoint.test(request.url()) && sent.push(request.url());
+  page.on('request', onRequest);
+  const script = await page.addInitScript((label) => {
+    new MutationObserver((_changes, observer) => {
+      const button = [...document.querySelectorAll('button')].find((candidate) => candidate.textContent === label);
+      if (!button) return;
+      observer.disconnect();
+      button.click();
+      window.clickedOnAppearing = true;
+    }).observe(document, { childList: true, subtree: true });
+  }, name);
+  await open();
+  await page.waitForFunction(() => window.clickedOnAppearing);
+  await script.dispose();
+  await page.waitForTimeout(300);
+  assert.deepEqual(sent, [], `"${name}" accepted a click the moment it appeared`);
+
+  const button = page.getByRole('button', { name, exact: true });
+  // The trial waits until the button accepts clicks, so only the focus event can make it ignore the next one.
+  await button.click({ trial: true });
+  await button.evaluate((element) => {
+    window.dispatchEvent(new Event('focus'));
+    element.click();
+  });
+  await page.waitForTimeout(300);
+  assert.deepEqual(sent, [], `"${name}" accepted a click as the window came to the front`);
+  page.off('request', onRequest);
+};
 const heading = (page, name) => page.getByRole('heading', { name, exact: true }).waitFor();
 
 let failed = false;
@@ -145,18 +179,18 @@ try {
     const verifier = oidc.randomPKCECodeVerifier();
     const expected = { pkceCodeVerifier: verifier, expectedState: oidc.randomState(), expectedNonce: oidc.randomNonce(), idTokenExpected: true };
     const callback = new Promise((resolve) => (resolveCallback = resolve));
-    await target.goto(oidc.buildAuthorizationUrl(config, {
+    const open = async () => target.goto(oidc.buildAuthorizationUrl(config, {
       redirect_uri: `${APP}/callback`, scope: 'openid profile email groups offline_access', state: expected.expectedState, nonce: expected.expectedNonce,
       code_challenge: await oidc.calculatePKCECodeChallenge(verifier), code_challenge_method: 'S256',
     }).href);
-    await during?.();
+    await (during ? during(open) : open());
     const url = await Promise.race([callback, new Promise((_, reject) => setTimeout(() => reject(new Error('The app got no callback')), 10_000))]);
     return oidc.authorizationCodeGrant(config, url, expected);
   };
 
   const phone = await device({ viewport: { width: 390, height: 844 } });
   await step('sign a user in with the link, and have them add a passkey', async () => {
-    await phone.goto(loginLink);
+    await ignoresEarlyClicks(phone, 'Sign in', /\/one-time-access-token$/, () => phone.goto(loginLink));
     await heading(phone, 'Use your login link');
     await click(phone, 'Sign in');
     await heading(phone, 'Add a passkey');
@@ -167,7 +201,8 @@ try {
   });
 
   await step('sign in to the app with a certified OIDC client library', async () => {
-    const tokens = await signInToApp(phone, async () => {
+    const tokens = await signInToApp(phone, async (open) => {
+      await ignoresEarlyClicks(phone, 'Allow', /\/api\/oidc\/interactions\//, open);
       await heading(phone, 'Allow Photos?');
       await shot(phone, 'phone-consent');
       await click(phone, 'Allow');
@@ -185,7 +220,8 @@ try {
     await phone.goto(`${ORIGIN}/logout`);
     await click(phone, 'Sign out');
     await heading(phone, 'You’re signed out');
-    await signInToApp(phone, async () => {
+    await signInToApp(phone, async (open) => {
+      await open();
       await heading(phone, 'Sign in to Photos');
       await shot(phone, 'phone-login');
       await click(phone, 'Sign in with a passkey');
@@ -194,7 +230,8 @@ try {
   });
 
   await step('keep people without the group out', async () => {
-    const callback = signInToApp(page, async () => {
+    const callback = signInToApp(page, async (open) => {
+      await open();
       await heading(page, 'No access to Photos');
       await shot(page, 'no-access');
       await click(page, 'Back to Photos');
@@ -209,7 +246,7 @@ try {
     await click(tv, 'Approve on another device');
     const code = await tv.locator('.user-code').innerText();
     await shot(tv, 'login-other-device');
-    await phone.goto(`${ORIGIN}/link?code=${code}`);
+    await ignoresEarlyClicks(phone, 'Sign it in', /\/verification\/decision$/, () => phone.goto(`${ORIGIN}/link?code=${code}`));
     await heading(phone, 'Sign in another device?');
     await shot(phone, 'phone-link');
     await click(phone, 'Sign it in');

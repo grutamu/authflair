@@ -1,8 +1,9 @@
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ComponentChildren, InputHTMLAttributes, TextareaHTMLAttributes } from 'preact';
 import { createPortal } from 'preact/compat';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { ClientMeta, UserSummary } from '../shared/types.ts';
 import { reauthenticate } from './api.ts';
+import { guardClicks } from './guard.ts';
 import { navigate } from './state.ts';
 
 export function Link({ href, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) {
@@ -23,13 +24,22 @@ export function Notice({ kind = 'info', children }: { kind?: 'info' | 'error' | 
   return <p class={`notice ${kind}`} role={kind === 'error' ? 'alert' : 'status'}>{children}</p>;
 }
 
+/** For every button that changes something. Goes on the button as its `ref`. */
+function useClickGuard() {
+  const ref = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => guardClicks(ref.current!), []);
+  return ref;
+}
+
 /** A button that shows its own progress and hands failures to `onError`. */
 export function Action({ run, onError, children, ...props }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onError'> & { run: () => unknown; onError: (message: string) => void }) {
   const [busy, setBusy] = useState(false);
+  const button = useClickGuard();
   return (
     <button
       type="button"
       {...props}
+      ref={button}
       disabled={busy || !!props.disabled}
       aria-busy={busy}
       onClick={async () => {
@@ -60,6 +70,7 @@ export function Form({ run, submit, saved, danger, children, secondary }: {
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: 'error' | 'success'; text: string }>();
+  const button = useClickGuard();
   return (
     <form
       class="form"
@@ -82,7 +93,7 @@ export function Form({ run, submit, saved, danger, children, secondary }: {
       {children}
       {message && <Notice kind={message.kind}>{message.text}</Notice>}
       <div class="actions">
-        <button type="submit" class={danger ? 'danger' : 'primary'} disabled={busy} aria-busy={busy}>{submit}</button>
+        <button ref={button} type="submit" class={danger ? 'danger' : 'primary'} disabled={busy} aria-busy={busy}>{submit}</button>
         {secondary}
       </div>
     </form>

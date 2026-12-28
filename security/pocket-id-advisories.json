@@ -8,6 +8,7 @@
     "GHSA-9h33-g3ww-mqff": "Does not apply.",
     "GHSA-cqmm-wq4p-9wp5": "Does not apply.",
     "GHSA-fg8g-5j43-phc5": "Does not apply.",
+    "GHSA-hc9r-cfgp-8fg8": "Applied: buttons accepted a click the moment they appeared or the window came to the front. Fixed.",
     "GHSA-hp74-gm6m-2qm5": "Applied: a login code was accepted for apps that always ask for the passkey. Fixed.",
     "GHSA-j5w6-26x9-fc2q": "Does not apply.",
     "GHSA-m42g-8627-r44c": "Does not apply.",
